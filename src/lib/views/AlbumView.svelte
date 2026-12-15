@@ -12,9 +12,11 @@
   let detail = $derived(viewCache.getAlbum(browseId));
   let loading = $state(false);
   let error = $state<string | null>(null);
+  let requestSeq = 0;
 
   $effect(() => {
     const id = browseId;
+    const seq = ++requestSeq;
     if (viewCache.getAlbum(id)) {
       loading = false;
       error = null;
@@ -28,9 +30,11 @@
         viewCache.setAlbum(id, res);
       })
       .catch((err) => {
+        if (seq !== requestSeq || id !== browseId) return;
         error = String(err);
       })
       .finally(() => {
+        if (seq !== requestSeq || id !== browseId) return;
         loading = false;
       });
   });

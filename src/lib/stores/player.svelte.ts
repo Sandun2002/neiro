@@ -35,6 +35,7 @@ class PlayerStore {
   shuffle = $state(false);
   repeat = $state<RepeatMode>("off");
 
+  activeSourceKey = $state<string | null>(null);
   private currentTrackLufs: number | null = null;
   private loudnessSamples: number[] = [];
   private loudnessSavedForTrack: string | null = null;
@@ -312,7 +313,8 @@ class PlayerStore {
     track: Track,
     newQueue?: Track[],
     startAtSecs = 0,
-    targetIndex?: number
+    targetIndex?: number,
+    sourceKey?: string
   ): Promise<void> {
     this.flushWatchtimeOnLeave();
     if (this.currentTrack && this.currentTime >= 10) {
@@ -328,6 +330,7 @@ class PlayerStore {
     this.loadingTrackId = null;
 
     if (newQueue) {
+      this.activeSourceKey = sourceKey ?? null;
       this.originalQueue = [...newQueue];
       if (this.shuffle && newQueue.length > 1) {
         const rest =
@@ -350,6 +353,7 @@ class PlayerStore {
       if (idx >= 0) {
         this.queueIndex = idx;
       } else {
+        this.activeSourceKey = null;
         this.queue = [track];
         this.originalQueue = [track];
         this.queueIndex = 0;
@@ -520,11 +524,29 @@ class PlayerStore {
     );
   }
 
-  async playContext(tracks: Track[], shuffle = false): Promise<void> {
+  async playContext(tracks: Track[], shuffle = false, sourceKey?: string): Promise<void> {
     if (tracks.length === 0) return;
     this.shuffle = shuffle;
     const idx = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
-    await this.playTrack(tracks[idx], tracks, 0, idx);
+    await this.playTrack(tracks[idx], tracks, 0, idx, sourceKey);
+  }
+
+  appendToActiveSourceQueue(sourceKey: string, newTracks: Track[]): void {
+    if (this.activeSourceKey !== sourceKey || newTracks.length === 0) return;
+    const existing = new Set(this.queue.map((t) => t.id));
+    const additions = newTracks.filter((t) => !existing.has(t.id));
+    if (additions.length === 0) return;
+    if (this.originalQueue.length > 0) {
+      const origExisting = new Set(this.originalQueue.map((t) => t.id));
+      const origAdditions = additions.filter((t) => !origExisting.has(t.id));
+      if (origAdditions.length > 0) {
+        this.originalQueue = [...this.originalQueue, ...origAdditions];
+      }
+    }
+    const toAppend = this.shuffle ? this.fisherYates(additions) : additions;
+    this.queue = [...this.queue, ...toAppend];
+    this.warmUpcomingTrack();
+    this.scheduleQueueSave();
   }
 
   async next(fromEnded = false): Promise<void> {

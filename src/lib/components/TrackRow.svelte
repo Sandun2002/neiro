@@ -13,11 +13,13 @@
     index,
     queue,
     showAlbum = true,
+    sourceKey,
   }: {
     track: Track;
     index: number;
     queue?: Track[];
     showAlbum?: boolean;
+    sourceKey?: string;
   } = $props();
 
   let menuOpen = $state(false);
@@ -32,7 +34,7 @@
     if (isCurrent && (!queue || playerStore.isSameQueueContext(queue))) {
       void playerStore.togglePlay();
     } else {
-      void playerStore.playTrack(track, queue, 0, index);
+      void playerStore.playTrack(track, queue, 0, index, sourceKey);
     }
   }
 

@@ -1,4 +1,5 @@
 import { api } from "$lib/ipc";
+import { playerStore } from "./player.svelte";
 import type {
   AlbumDetail,
   ArtistDetail,
@@ -141,6 +142,7 @@ class ViewCacheStore {
           continuation: page.continuation,
         };
         this.setPlaylist(id, updated);
+        playerStore.appendToActiveSourceQueue(`remotePlaylist:${id}`, page.tracks);
         token = page.continuation;
       }
     } catch {

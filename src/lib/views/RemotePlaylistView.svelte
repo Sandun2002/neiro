@@ -11,8 +11,10 @@
   let loadingMore = $derived(viewCache.isPlaylistLoadingMore(browseId));
   let loading = $state(false);
   let error = $state<string | null>(null);
+  let requestSeq = 0;
 
   function loadPlaylist(id: string, force = false) {
+    const seq = ++requestSeq;
     const cached = viewCache.getPlaylist(id);
     if (cached && !force) {
       loading = false;
@@ -34,9 +36,11 @@
         }
       })
       .catch((err) => {
+        if (seq !== requestSeq || id !== browseId) return;
         error = String(err);
       })
       .finally(() => {
+        if (seq !== requestSeq || id !== browseId) return;
         loading = false;
       });
   }
@@ -47,7 +51,7 @@
 
   function playAll(shuffle = false) {
     if (!detail || detail.tracks.length === 0) return;
-    void playerStore.playContext(detail.tracks, shuffle);
+    void playerStore.playContext(detail.tracks, shuffle, `remotePlaylist:${browseId}`);
   }
 </script>
 
@@ -121,7 +125,12 @@
 
     <div class="space-y-1">
       {#each detail.tracks as track, idx (`${track.id}-${idx}`)}
-        <TrackRow {track} index={idx} queue={detail.tracks} />
+        <TrackRow
+          {track}
+          index={idx}
+          queue={detail.tracks}
+          sourceKey={`remotePlaylist:${browseId}`}
+        />
       {/each}
     </div>
   </div>
