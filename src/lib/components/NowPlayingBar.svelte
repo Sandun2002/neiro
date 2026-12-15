@@ -107,16 +107,20 @@
         class="size-9 grid place-items-center rounded-full bg-[var(--fg-0)] text-[var(--bg-0)] hover:scale-105 active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition shadow-lg"
         title={playerStore.loadingTrackId === track?.id
           ? "Loading... (click to pause)"
-          : playerStore.isPlaying
-            ? "Pause (Space)"
-            : "Play (Space)"}
+          : playerStore.isBuffering
+            ? "Buffering... (click to pause)"
+            : playerStore.isPlaying
+              ? "Pause (Space)"
+              : "Play (Space)"}
         aria-label={playerStore.loadingTrackId === track?.id
           ? "Loading, click to pause"
-          : playerStore.isPlaying
-            ? "Pause"
-            : "Play"}
+          : playerStore.isBuffering
+            ? "Buffering, click to pause"
+            : playerStore.isPlaying
+              ? "Pause"
+              : "Play"}
       >
-        {#if playerStore.loadingTrackId === track?.id}
+        {#if playerStore.loadingTrackId === track?.id || playerStore.isBuffering}
           <span class="size-4 rounded-full border-2 border-[var(--bg-0)] border-t-transparent animate-spin"></span>
         {:else}
           <Icon name={playerStore.isPlaying ? "pause" : "play"} size={16} />

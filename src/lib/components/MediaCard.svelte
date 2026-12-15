@@ -76,11 +76,19 @@
       <Icon name={isArtist ? "music" : "disc"} size={26} class="text-[var(--fg-2)]" />
     {/if}
 
-    <div
-      class="absolute bottom-2 right-2 size-9 rounded-full bg-[var(--accent)] text-[var(--on-accent)] grid place-items-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
-    >
-      <Icon name="play" size={14} />
-    </div>
+    {#if item.kind === "track"}
+      <div
+        class="absolute bottom-2 right-2 size-9 rounded-full bg-[var(--accent)] text-[var(--on-accent)] grid place-items-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
+      >
+        <Icon name="play" size={14} />
+      </div>
+    {:else}
+      <div
+        class="absolute bottom-2 right-2 size-8 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[var(--fg-0)] grid place-items-center shadow-lg opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
+      >
+        <Icon name="chevron-right" size={14} />
+      </div>
+    {/if}
   </div>
 
   <div class="min-w-0 {isArtist ? 'text-center' : ''}">
