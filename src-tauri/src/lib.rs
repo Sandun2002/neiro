@@ -1,10 +1,13 @@
 mod commands;
 mod db;
+mod downloads;
 mod error;
 mod local;
 mod lyrics;
 mod media_protocol;
 mod models;
+mod presence;
+mod tray;
 mod window;
 mod ytmusic;
 
@@ -12,6 +15,9 @@ use serde_json::{Map, Value};
 use tauri::{Emitter, Manager, WindowEvent};
 
 use crate::db::Database;
+use crate::downloads::DownloadManager;
+use crate::presence::PresenceManager;
+use crate::tray::AppLifecycle;
 use crate::window::WindowManager;
 use crate::ytmusic::YtMusicService;
 
@@ -50,6 +56,11 @@ pub fn run() {
             app.manage(database);
             app.manage(WindowManager::default());
             app.manage(YtMusicService::new());
+            app.manage(DownloadManager::default());
+            app.manage(PresenceManager::default());
+            app.manage(AppLifecycle::default());
+
+            tray::setup_tray(app.handle())?;
 
             if let Some(win) = app.get_webview_window("main") {
                 if let Some(ref bounds) = saved_bounds {
@@ -138,6 +149,28 @@ pub fn run() {
                         }
                     }
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    let quitting = app
+                        .try_state::<AppLifecycle>()
+                        .map(|l| l.is_quitting())
+                        .unwrap_or(false);
+                    let close_to_tray = app
+                        .try_state::<Database>()
+                        .and_then(|db| db.get_settings().ok())
+                        .map(|s| s.close_to_tray)
+                        .unwrap_or(false);
+                    if !quitting && close_to_tray {
+                        api.prevent_close();
+                        let _ = win.hide();
+                        if let Some(mgr) = app.try_state::<WindowManager>() {
+                            if let Ok(mut state) = mgr.state.lock() {
+                                state.visible = false;
+                                state.focused = false;
+                            }
+                            window::emit_window_state(app);
+                        }
+                    }
+                }
                 _ => {}
             }
         })
@@ -185,6 +218,14 @@ pub fn run() {
             commands::local_remove_folder,
             commands::local_rescan,
             commands::local_tracks,
+            commands::downloads_list,
+            commands::downloads_start,
+            commands::downloads_cancel,
+            commands::downloads_remove,
+            commands::downloads_choose_folder,
+            commands::loudness_get,
+            commands::loudness_save,
+            commands::presence_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Neiro application");

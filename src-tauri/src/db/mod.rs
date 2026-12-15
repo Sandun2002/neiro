@@ -9,9 +9,9 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AlbumRef, AppSettings, ArtistRef, HistoryEntry, LibrarySearchResult, LocalFolder,
-    LocalTrackRecord, LyricLine, LyricsResult, PlaylistDetail, PlaylistSummary, Track,
-    WindowBounds, YtmAccountStatus, YtmCookie,
+    AlbumRef, AppSettings, ArtistRef, DownloadItem, HistoryEntry, LibrarySearchResult,
+    LocalFolder, LocalTrackRecord, LoudnessRecord, LyricLine, LyricsResult, PlaylistDetail,
+    PlaylistSummary, Track, WindowBounds, YtmAccountStatus, YtmCookie,
 };
 
 const MIGRATION_1: &str = r#"
@@ -273,7 +273,7 @@ impl Database {
         )?;
 
         for (key, value) in patch {
-            if value.is_null() && key != "accentHue" {
+            if value.is_null() && key != "accentHue" && key != "downloadDir" {
                 continue;
             }
             if key == "effects" && value.is_object() {
@@ -1203,6 +1203,128 @@ impl Database {
         .map(|opt| opt.flatten())
         .map_err(AppError::from)
     }
+
+    pub fn list_downloads(&self) -> AppResult<Vec<DownloadItem>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, track_json, format, quality, state, progress, path, error, created_at, updated_at
+             FROM downloads
+             ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, i64>(9)?,
+            ))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (id, track_json, format, quality, state, progress, path, error, created_at, updated_at) = row?;
+            if let Ok(track) = serde_json::from_str::<Track>(&track_json) {
+                items.push(DownloadItem {
+                    id,
+                    track,
+                    format,
+                    quality,
+                    state,
+                    progress,
+                    path,
+                    error,
+                    created_at,
+                    updated_at,
+                });
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn upsert_download(&self, item: &DownloadItem) -> AppResult<()> {
+        let conn = self.lock()?;
+        let track_json = serde_json::to_string(&item.track)?;
+        conn.execute(
+            "INSERT INTO downloads (id, track_json, format, quality, state, progress, path, error, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                track_json = excluded.track_json,
+                format = excluded.format,
+                quality = excluded.quality,
+                state = excluded.state,
+                progress = excluded.progress,
+                path = excluded.path,
+                error = excluded.error,
+                updated_at = excluded.updated_at",
+            params![
+                item.id,
+                track_json,
+                item.format,
+                item.quality,
+                item.state,
+                item.progress,
+                item.path.as_deref(),
+                item.error.as_deref(),
+                item.created_at,
+                item.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_download(&self, id: &str) -> AppResult<Option<String>> {
+        let conn = self.lock()?;
+        let path: Option<String> = conn
+            .query_row("SELECT path FROM downloads WHERE id = ?", params![id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        conn.execute("DELETE FROM downloads WHERE id = ?", params![id])?;
+        Ok(path)
+    }
+
+    pub fn get_loudness(&self, track_id: &str) -> AppResult<Option<LoudnessRecord>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT track_id, lufs, peak, measured_ms FROM loudness WHERE track_id = ?",
+            params![track_id],
+            |row| {
+                Ok(LoudnessRecord {
+                    track_id: row.get(0)?,
+                    lufs: row.get(1)?,
+                    peak: row.get(2)?,
+                    measured_ms: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(AppError::from)
+    }
+
+    pub fn save_loudness(&self, rec: &LoudnessRecord) -> AppResult<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO loudness (track_id, lufs, peak, measured_ms, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(track_id) DO UPDATE SET
+                lufs = excluded.lufs,
+                peak = excluded.peak,
+                measured_ms = excluded.measured_ms,
+                updated_at = excluded.updated_at",
+            params![
+                rec.track_id,
+                rec.lufs,
+                rec.peak,
+                rec.measured_ms,
+                Utc::now().timestamp_millis(),
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1397,5 +1519,41 @@ mod tests {
         let removed = db.remove_local_folder(r"C:\Music\Synth").unwrap();
         assert_eq!(removed, 1);
         assert!(db.list_local_tracks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn downloads_and_loudness_crud() {
+        let db = Database::open_in_memory().expect("open db");
+        let track = sample_track("dl-vid-1", "Offline Echo", "Kairo");
+        let item = DownloadItem {
+            id: track.id.clone(),
+            track: track.clone(),
+            format: "original".into(),
+            quality: "best_premium".into(),
+            state: "completed".into(),
+            progress: 1.0,
+            path: Some(r"C:\Music\Offline Echo.m4a".into()),
+            error: None,
+            created_at: 1000,
+            updated_at: 2000,
+        };
+        db.upsert_download(&item).unwrap();
+        let list = db.list_downloads().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].state, "completed");
+
+        let removed_path = db.delete_download("dl-vid-1").unwrap();
+        assert_eq!(removed_path.as_deref(), Some(r"C:\Music\Offline Echo.m4a"));
+        assert!(db.list_downloads().unwrap().is_empty());
+
+        db.save_loudness(&LoudnessRecord {
+            track_id: "dl-vid-1".into(),
+            lufs: -12.4,
+            peak: -0.5,
+            measured_ms: 15_000,
+        })
+        .unwrap();
+        let lufs = db.get_loudness("dl-vid-1").unwrap().unwrap();
+        assert!((lufs.lufs - (-12.4)).abs() < 1e-6);
     }
 }

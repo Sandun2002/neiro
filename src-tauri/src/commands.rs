@@ -3,14 +3,17 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::db::Database;
+use crate::downloads::{self, DownloadManager};
 use crate::error::{AppError, AppResult};
 use crate::local;
 use crate::lyrics;
 use crate::models::{
-    AlbumDetail, AppInfo, AppSettings, ArtistDetail, HistoryEntry, HomeShelf, LibrarySearchResult,
-    LocalFolder, LyricsResult, PlaylistDetail, PlaylistSummary, RemotePlaylistDetail, ScanSummary,
-    SearchResults, StreamMeta, Track, WindowRuntimeState, YtmAccountStatus,
+    AlbumDetail, AppInfo, AppSettings, ArtistDetail, DownloadItem, HistoryEntry, HomeShelf,
+    LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
+    PlaylistSummary, PresencePayload, RemotePlaylistDetail, ScanSummary, SearchResults, StreamMeta,
+    Track, WindowRuntimeState, YtmAccountStatus,
 };
+use crate::presence::PresenceManager;
 use crate::window::{self, WindowManager};
 use crate::ytmusic::{auth, signin, YtMusicService};
 
@@ -259,6 +262,21 @@ pub async fn player_resolve_stream(
     ytm: State<'_, YtMusicService>,
     video_id: String,
 ) -> AppResult<StreamMeta> {
+    if let Ok(Some(local_path)) = db.resolve_media_path(&video_id) {
+        if local_path.exists() {
+            return Ok(StreamMeta {
+                video_id: video_id.clone(),
+                stream_url: format!("neiro-media://local/{video_id}"),
+                mime: "audio/mp4".to_string(),
+                bitrate_kbps: None,
+                codec: Some("offline".to_string()),
+                format_id: None,
+                is_premium_stream: false,
+                duration_ms: None,
+            });
+        }
+    }
+
     let settings = db.get_settings()?;
     let info = ytm.resolve_stream(&video_id, &settings, &db).await?;
     Ok(StreamMeta {
@@ -426,4 +444,80 @@ pub async fn local_rescan(app: AppHandle) -> AppResult<ScanSummary> {
 #[tauri::command]
 pub fn local_tracks(db: State<'_, Database>) -> AppResult<Vec<Track>> {
     db.list_local_tracks()
+}
+
+#[tauri::command]
+pub fn downloads_list(db: State<'_, Database>) -> AppResult<Vec<DownloadItem>> {
+    db.list_downloads()
+}
+
+#[tauri::command]
+pub async fn downloads_start(
+    app: AppHandle,
+    track: Track,
+    format: Option<String>,
+) -> AppResult<DownloadItem> {
+    downloads::start_download(app, track, format).await
+}
+
+#[tauri::command]
+pub fn downloads_cancel(mgr: State<'_, DownloadManager>, id: String) {
+    mgr.cancel(&id);
+}
+
+#[tauri::command]
+pub fn downloads_remove(
+    db: State<'_, Database>,
+    mgr: State<'_, DownloadManager>,
+    id: String,
+    delete_file: Option<bool>,
+) -> AppResult<()> {
+    mgr.cancel(&id);
+    if let Some(path) = db.delete_download(&id)? {
+        if delete_file.unwrap_or(false) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn downloads_choose_folder(app: AppHandle) -> AppResult<Option<String>> {
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Choose offline downloads folder")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("folder picker failed: {e}")))?;
+
+    Ok(picked
+        .and_then(|fp| fp.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn loudness_get(db: State<'_, Database>, track_id: String) -> AppResult<Option<LoudnessRecord>> {
+    db.get_loudness(&track_id)
+}
+
+#[tauri::command]
+pub fn loudness_save(db: State<'_, Database>, rec: LoudnessRecord) -> AppResult<()> {
+    db.save_loudness(&rec)
+}
+
+#[tauri::command]
+pub async fn presence_update(
+    app: AppHandle,
+    db: State<'_, Database>,
+    payload: Option<PresencePayload>,
+) -> AppResult<()> {
+    let enabled = db.get_settings().map(|s| s.discord_rpc).unwrap_or(false);
+    let _ = tokio::task::spawn_blocking(move || {
+        let mgr = app.state::<PresenceManager>();
+        mgr.update_sync(payload, enabled);
+    })
+    .await;
+    Ok(())
 }

@@ -143,6 +143,8 @@ pub struct AppSettings {
     pub ytm_sync_likes: bool,
     pub ytm_report_plays: bool,
     pub prepare_upcoming: bool,
+    pub download_dir: Option<String>,
+    pub download_format: String,
     pub effects: AudioEffects,
     pub onboarded: bool,
 }
@@ -170,6 +172,8 @@ impl Default for AppSettings {
             ytm_sync_likes: true,
             ytm_report_plays: true,
             prepare_upcoming: true,
+            download_dir: None,
+            download_format: "original".to_string(),
             effects: AudioEffects::default(),
             onboarded: false,
         }
@@ -416,4 +420,39 @@ pub struct LocalTrackRecord {
     pub format: String,
     pub size: i64,
     pub mtime: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadItem {
+    pub id: String,
+    pub track: Track,
+    pub format: String,
+    pub quality: String,
+    pub state: String,
+    pub progress: f64,
+    pub path: Option<String>,
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoudnessRecord {
+    pub track_id: String,
+    pub lufs: f64,
+    pub peak: f64,
+    pub measured_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresencePayload {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub is_playing: bool,
+    pub elapsed_secs: Option<i64>,
+    pub duration_secs: Option<i64>,
 }
