@@ -11,9 +11,12 @@
   import { appStore } from "$lib/stores/app.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
+  import AlbumView from "$lib/views/AlbumView.svelte";
+  import ArtistView from "$lib/views/ArtistView.svelte";
   import HomeView from "$lib/views/HomeView.svelte";
   import LibraryView from "$lib/views/LibraryView.svelte";
   import PlaylistView from "$lib/views/PlaylistView.svelte";
+  import RemotePlaylistView from "$lib/views/RemotePlaylistView.svelte";
   import SearchView from "$lib/views/SearchView.svelte";
   import SettingsView from "$lib/views/SettingsView.svelte";
 
@@ -103,6 +106,12 @@
           <LibraryView />
         {:else if appStore.route.kind === "playlist"}
           <PlaylistView playlistId={appStore.route.id} />
+        {:else if appStore.route.kind === "album"}
+          <AlbumView browseId={appStore.route.id} />
+        {:else if appStore.route.kind === "artist"}
+          <ArtistView browseId={appStore.route.id} />
+        {:else if appStore.route.kind === "remotePlaylist"}
+          <RemotePlaylistView browseId={appStore.route.id} />
         {:else if appStore.route.kind === "settings"}
           <SettingsView />
         {/if}

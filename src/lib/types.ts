@@ -120,11 +120,97 @@ export interface LibrarySearchResult {
   playlists: PlaylistSummary[];
 }
 
+export interface AlbumSummary {
+  id: string;
+  title: string;
+  artists: ArtistRef[];
+  year: string | null;
+  coverUrl: string | null;
+  kind: string | null;
+}
+
+export interface ArtistSummary {
+  id: string;
+  name: string;
+  subscribers: string | null;
+  coverUrl: string | null;
+}
+
+export interface RemotePlaylistSummary {
+  id: string;
+  title: string;
+  author: string | null;
+  trackCount: string | null;
+  coverUrl: string | null;
+}
+
+export type ShelfItem =
+  | { kind: "track"; track: Track }
+  | { kind: "album"; album: AlbumSummary }
+  | { kind: "artist"; artist: ArtistSummary }
+  | { kind: "playlist"; playlist: RemotePlaylistSummary };
+
+export interface HomeShelf {
+  title: string;
+  items: ShelfItem[];
+}
+
+export interface SearchResults {
+  tracks: Track[];
+  albums: AlbumSummary[];
+  artists: ArtistSummary[];
+  playlists: RemotePlaylistSummary[];
+}
+
+export interface AlbumDetail {
+  id: string;
+  title: string;
+  artists: ArtistRef[];
+  year: string | null;
+  description: string | null;
+  coverUrl: string | null;
+  tracks: Track[];
+}
+
+export interface ArtistDetail {
+  id: string;
+  name: string;
+  description: string | null;
+  subscribers: string | null;
+  coverUrl: string | null;
+  topSongs: Track[];
+  albums: AlbumSummary[];
+  singles: AlbumSummary[];
+}
+
+export interface RemotePlaylistDetail {
+  id: string;
+  title: string;
+  author: string | null;
+  description: string | null;
+  coverUrl: string | null;
+  tracks: Track[];
+}
+
+export interface StreamMeta {
+  videoId: string;
+  streamUrl: string;
+  mime: string;
+  bitrateKbps: number | null;
+  codec: string | null;
+  formatId: string | null;
+  isPremiumStream: boolean;
+  durationMs: number | null;
+}
+
 export type NavRoute =
   | { kind: "home" }
   | { kind: "search"; query?: string }
   | { kind: "library"; tab?: "playlists" | "liked" | "history" | "local" }
   | { kind: "playlist"; id: string }
+  | { kind: "album"; id: string }
+  | { kind: "artist"; id: string }
+  | { kind: "remotePlaylist"; id: string }
   | { kind: "settings"; section?: "appearance" | "audio" | "ytm" | "system" };
 
 export type RightDrawerTab = "queue" | "lyrics" | "fx";

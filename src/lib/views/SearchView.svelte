@@ -1,45 +1,95 @@
 <script lang="ts">
   import Icon from "$lib/components/Icon.svelte";
+  import MediaCard from "$lib/components/MediaCard.svelte";
+  import TrackRow from "$lib/components/TrackRow.svelte";
   import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
-  import { playerStore } from "$lib/stores/player.svelte";
-  import type { LibrarySearchResult } from "$lib/types";
-  import { formatArtists, formatDurationMs } from "$lib/utils/format";
+  import type { LibrarySearchResult, SearchResults } from "$lib/types";
 
-  type FilterTab = "all" | "songs" | "playlists" | "local";
+  type FilterTab = "all" | "songs" | "albums" | "artists" | "playlists" | "local";
 
   let query = $state(appStore.route.kind === "search" ? appStore.route.query ?? "" : "");
   let activeTab = $state<FilterTab>("all");
-  let results = $state<LibrarySearchResult>({ tracks: [], playlists: [] });
+  let suggestions = $state<string[]>([]);
+  let showSuggestions = $state(false);
+  let remoteResults = $state<SearchResults>({
+    tracks: [],
+    albums: [],
+    artists: [],
+    playlists: [],
+  });
+  let localResults = $state<LibrarySearchResult>({ tracks: [], playlists: [] });
   let searching = $state(false);
+  let searchError = $state<string | null>(null);
+
+  async function executeSearch(q: string, tab: FilterTab) {
+    const clean = q.trim();
+    if (!clean) {
+      remoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
+      localResults = { tracks: [], playlists: [] };
+      searchError = null;
+      return;
+    }
+
+    searching = true;
+    searchError = null;
+    try {
+      if (tab === "local") {
+        localResults = await api.searchLibrary(clean);
+      } else {
+        const filterParam = tab === "all" ? undefined : tab;
+        const [ytmRes, locRes] = await Promise.all([
+          api.search(clean, filterParam),
+          api.searchLibrary(clean),
+        ]);
+        remoteResults = ytmRes;
+        localResults = locRes;
+      }
+    } catch (err) {
+      searchError = String(err);
+    } finally {
+      searching = false;
+    }
+  }
 
   $effect(() => {
     const q = query.trim();
-    searching = true;
-    const timer = setTimeout(() => {
-      void api
-        .searchLibrary(q)
-        .then((res) => {
-          results = res;
-        })
-        .finally(() => {
-          searching = false;
-        });
-    }, 120);
-    return () => clearTimeout(timer);
+    const tab = activeTab;
+    if (!q) {
+      suggestions = [];
+      remoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
+      localResults = { tracks: [], playlists: [] };
+      return;
+    }
+
+    const suggestTimer = setTimeout(() => {
+      if (tab !== "local") {
+        void api
+          .suggest(q)
+          .then((list) => {
+            suggestions = list.slice(0, 6);
+          })
+          .catch(() => {
+            suggestions = [];
+          });
+      }
+    }, 150);
+
+    const searchTimer = setTimeout(() => {
+      void executeSearch(q, tab);
+    }, 260);
+
+    return () => {
+      clearTimeout(suggestTimer);
+      clearTimeout(searchTimer);
+    };
   });
 
-  const visibleTracks = $derived(
-    activeTab === "local"
-      ? results.tracks.filter((t) => t.isLocal)
-      : activeTab === "playlists"
-        ? []
-        : results.tracks
-  );
-
-  const visiblePlaylists = $derived(
-    activeTab === "songs" || activeTab === "local" ? [] : results.playlists
-  );
+  function pickSuggestion(text: string) {
+    query = text;
+    showSuggestions = false;
+    void executeSearch(text, activeTab);
+  }
 </script>
 
 <div class="space-y-6 pb-8">
@@ -53,13 +103,43 @@
       />
       <input
         bind:value={query}
-        placeholder="Search your local library & playlists..."
+        onfocus={() => (showSuggestions = true)}
+        onblur={() => setTimeout(() => (showSuggestions = false), 150)}
+        onkeydown={(e) => {
+          if (e.key === "Enter") {
+            showSuggestions = false;
+            void executeSearch(query, activeTab);
+          }
+        }}
+        placeholder="Search YouTube Music songs, albums, artists, or local library..."
         class="w-full h-11 pl-10 pr-4 rounded-2xl bg-white/[0.05] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none transition"
       />
+
+      {#if showSuggestions && suggestions.length > 0 && query.trim()}
+        <div class="absolute inset-x-0 top-12 z-40 rounded-2xl bg-[var(--bg-1)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
+          {#each suggestions as item}
+            <button
+              type="button"
+              onmousedown={() => pickSuggestion(item)}
+              class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06] transition"
+            >
+              <Icon name="search" size={13} class="text-[var(--fg-2)] shrink-0" />
+              <span class="truncate">{item}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
-      {#each [["all", "All"], ["songs", "Songs"], ["playlists", "Playlists"], ["local", "Local Files"]] as const as [id, label]}
+      {#each [
+        ["all", "All"],
+        ["songs", "Songs"],
+        ["albums", "Albums"],
+        ["artists", "Artists"],
+        ["playlists", "Playlists"],
+        ["local", "Local Library"],
+      ] as const as [id, label]}
         <button
           type="button"
           onclick={() => (activeTab = id)}
@@ -70,70 +150,89 @@
           {label}
         </button>
       {/each}
-
-      <span class="ml-auto text-[11px] text-[var(--fg-2)]">
-        YouTube Music live InnerTube search arrives in Phase 2
-      </span>
     </div>
   </div>
 
-  {#if searching}
-    <div class="text-xs text-[var(--fg-2)]">Searching SQLite library...</div>
-  {:else if visibleTracks.length === 0 && visiblePlaylists.length === 0}
+  {#if !query.trim()}
     <div class="glass-surface rounded-2xl p-8 text-center max-w-xl">
-      <Icon name="search" size={26} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
-      <div class="text-sm font-semibold text-[var(--fg-0)]">
-        {query.trim() ? `No local matches for "${query.trim()}"` : "Search your local library"}
-      </div>
+      <Icon name="search" size={26} class="mx-auto text-[var(--accent)] mb-2 opacity-80" />
+      <div class="text-sm font-semibold text-[var(--fg-0)]">Search YouTube Music & Local Library</div>
       <p class="text-xs text-[var(--fg-2)] mt-1.5 leading-relaxed">
-        Local tracks, cached metadata, and your playlists appear here instantly via Rust SQLite search. Online YouTube Music catalog search connects in Phase 2.
+        Type any song, artist, album, or playlist name above. Click any track to stream immediately through Neiro's Web Audio DSP chain.
       </p>
     </div>
+  {:else if searching}
+    <div class="space-y-2">
+      {#each Array(5) as _}
+        <div class="h-14 rounded-xl bg-white/[0.04] animate-pulse"></div>
+      {/each}
+    </div>
+  {:else if searchError}
+    <div class="glass-surface rounded-2xl p-6 max-w-xl">
+      <div class="text-sm font-semibold text-rose-300">Search error</div>
+      <p class="text-xs text-[var(--fg-2)] mt-1">{searchError}</p>
+    </div>
+  {:else if activeTab === "local"}
+    {#if localResults.tracks.length === 0 && localResults.playlists.length === 0}
+      <div class="glass-surface rounded-2xl p-8 text-center max-w-xl">
+        <div class="text-sm font-semibold text-[var(--fg-0)]">No local matches for "{query.trim()}"</div>
+      </div>
+    {:else}
+      <div class="space-y-1">
+        {#each localResults.tracks as track, idx (track.id)}
+          <TrackRow {track} index={idx} queue={localResults.tracks} />
+        {/each}
+      </div>
+    {/if}
   {:else}
-    {#if visiblePlaylists.length > 0}
-      <section class="space-y-2.5">
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">Playlists</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {#each visiblePlaylists as pl (pl.id)}
-            <button
-              type="button"
-              onclick={() => appStore.navigate({ kind: "playlist", id: pl.id })}
-              class="card-surface rounded-2xl p-3.5 flex items-center gap-3 text-left transition"
-            >
-              <div class="size-11 rounded-xl bg-[var(--glow)] grid place-items-center font-display font-bold text-[var(--accent)]">
-                {pl.name.slice(0, 1).toUpperCase()}
-              </div>
-              <div class="min-w-0">
-                <div class="text-sm font-semibold text-[var(--fg-0)] truncate">{pl.name}</div>
-                <div class="text-xs text-[var(--fg-2)]">{pl.trackCount} tracks</div>
-              </div>
-            </button>
+    {#if remoteResults.artists.length > 0 && (activeTab === "all" || activeTab === "artists")}
+      <section class="space-y-3">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">Artists</h2>
+        <div class="flex gap-3.5 overflow-x-auto scroll-quiet pb-2">
+          {#each remoteResults.artists as artist (artist.id)}
+            <MediaCard item={{ kind: "artist", artist }} />
           {/each}
         </div>
       </section>
     {/if}
 
-    {#if visibleTracks.length > 0}
+    {#if remoteResults.tracks.length > 0 && (activeTab === "all" || activeTab === "songs")}
       <section class="space-y-2">
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">Tracks</h2>
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">Songs</h2>
         <div class="space-y-1">
-          {#each visibleTracks as trk (trk.id)}
-            <button
-              type="button"
-              onclick={() => void playerStore.playTrack(trk, visibleTracks)}
-              class="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-white/[0.05] text-left transition"
-            >
-              <div class="min-w-0">
-                <div class="text-sm font-medium text-[var(--fg-0)] truncate">{trk.title}</div>
-                <div class="text-xs text-[var(--fg-2)] truncate">{formatArtists(trk.artists)}</div>
-              </div>
-              <span class="font-mono-num text-xs text-[var(--fg-2)] shrink-0">
-                {formatDurationMs(trk.durationMs)}
-              </span>
-            </button>
+          {#each remoteResults.tracks as track, idx (`${track.id}-${idx}`)}
+            <TrackRow {track} index={idx} queue={remoteResults.tracks} />
           {/each}
         </div>
       </section>
+    {/if}
+
+    {#if remoteResults.albums.length > 0 && (activeTab === "all" || activeTab === "albums")}
+      <section class="space-y-3">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">Albums</h2>
+        <div class="flex gap-3.5 overflow-x-auto scroll-quiet pb-2">
+          {#each remoteResults.albums as album (album.id)}
+            <MediaCard item={{ kind: "album", album }} />
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if remoteResults.playlists.length > 0 && (activeTab === "all" || activeTab === "playlists")}
+      <section class="space-y-3">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">Playlists</h2>
+        <div class="flex gap-3.5 overflow-x-auto scroll-quiet pb-2">
+          {#each remoteResults.playlists as playlist (playlist.id)}
+            <MediaCard item={{ kind: "playlist", playlist }} />
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if remoteResults.tracks.length === 0 && remoteResults.albums.length === 0 && remoteResults.artists.length === 0 && remoteResults.playlists.length === 0}
+      <div class="glass-surface rounded-2xl p-8 text-center max-w-xl">
+        <div class="text-sm font-semibold text-[var(--fg-0)]">No results for "{query.trim()}"</div>
+      </div>
     {/if}
   {/if}
 </div>

@@ -1,11 +1,85 @@
 <script lang="ts">
   import Icon from "$lib/components/Icon.svelte";
+  import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
   import { THEME_ARCHETYPES } from "$lib/theme/archetypes";
   import type { PerformanceMode, YtmAudioQuality } from "$lib/types";
 
   const s = $derived(appStore.settings);
   const info = $derived(appStore.appInfo);
+  const ytm = $derived(appStore.ytmAccount);
+
+  let showCookieImport = $state(false);
+  let cookieInput = $state("");
+  let authBusy = $state(false);
+
+  async function startSignin() {
+    authBusy = true;
+    try {
+      await api.openYtmSignin();
+      appStore.toast("Complete login in the YouTube Music window — Neiro will capture it automatically", "info");
+    } catch (err) {
+      appStore.toast(`Sign-in error: ${String(err)}`, "warning");
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function checkSignin() {
+    authBusy = true;
+    try {
+      const account = await api.finishYtmSignin();
+      appStore.ytmAccount = account;
+    } catch (err) {
+      appStore.toast(String(err), "warning");
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function importCookies() {
+    if (!cookieInput.trim()) return;
+    authBusy = true;
+    try {
+      const account = await api.importYtmCookies(cookieInput);
+      appStore.ytmAccount = account;
+      cookieInput = "";
+      showCookieImport = false;
+    } catch (err) {
+      appStore.toast(`Cookie import failed: ${String(err)}`, "warning");
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function onCookieFile(e: Event) {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    cookieInput = await file.text();
+    await importCookies();
+  }
+
+  async function refreshYtm() {
+    authBusy = true;
+    try {
+      appStore.ytmAccount = await api.refreshYtmAccount();
+      appStore.toast("YouTube Music account refreshed", "success");
+    } catch (err) {
+      appStore.toast(`Refresh failed: ${String(err)}`, "warning");
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function disconnectYtm() {
+    authBusy = true;
+    try {
+      appStore.ytmAccount = await api.disconnectYtmAccount();
+      appStore.toast("Disconnected YouTube Music account", "info");
+    } finally {
+      authBusy = false;
+    }
+  }
 </script>
 
 <div class="max-w-4xl space-y-8 pb-12">
@@ -183,13 +257,123 @@
           <span>YouTube Music & Premium</span>
         </h2>
         <p class="text-xs text-[var(--fg-2)] mt-0.5">
-          Direct Rust InnerTube integration with isolated WebView2 sign-in for YouTube Premium streams.
+          Native Rust InnerTube session with isolated WebView2 login or cookies.txt import for 256kbps Premium streams.
         </p>
       </div>
-      <span class="font-mono-num text-[11px] px-2.5 py-1 rounded-full bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--fg-1)]">
-        {appStore.ytmAccount.signedIn ? "Signed In" : "Not Connected (Phase 2)"}
+      <span
+        class="font-mono-num text-[11px] px-2.5 py-1 rounded-full border {ytm.signedIn && ytm.isPremium
+          ? 'bg-[var(--accent)] text-[var(--on-accent)] border-transparent font-semibold'
+          : ytm.signedIn
+            ? 'bg-[var(--glow)] border-[var(--accent)]/40 text-[var(--accent)]'
+            : 'bg-white/[0.06] border-[var(--border-subtle)] text-[var(--fg-1)]'}"
+      >
+        {#if ytm.signedIn && ytm.isPremium}
+          Signed In · Premium
+        {:else if ytm.signedIn}
+          Signed In
+        {:else}
+          Not Connected
+        {/if}
       </span>
     </div>
+
+    {#if ytm.signedIn}
+      <div class="flex flex-wrap items-center justify-between gap-4 p-3.5 rounded-xl bg-black/25 border border-[var(--border-subtle)]">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="size-11 rounded-full overflow-hidden border border-white/15 bg-white/[0.08] grid place-items-center shrink-0">
+            {#if ytm.avatarUrl}
+              <img src={ytm.avatarUrl} alt={ytm.displayName ?? "Account"} class="size-full object-cover" />
+            {:else}
+              <Icon name="crown" size={18} class="text-[var(--accent)]" />
+            {/if}
+          </div>
+          <div class="min-w-0">
+            <div class="text-sm font-semibold text-[var(--fg-0)] truncate">
+              {ytm.displayName ?? "YouTube Music User"}
+            </div>
+            <div class="text-xs text-[var(--fg-2)] truncate">
+              {ytm.handle ?? ytm.email ?? "Active YouTube Music session"}
+            </div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={authBusy}
+            onclick={() => void refreshYtm()}
+            class="px-3 h-8 rounded-xl text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] transition"
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            disabled={authBusy}
+            onclick={() => void disconnectYtm()}
+            class="px-3 h-8 rounded-xl text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-400/25 transition"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    {:else}
+      <div class="p-3.5 rounded-xl bg-black/25 border border-[var(--border-subtle)] space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs text-[var(--fg-1)]">
+            Sign in via Neiro's isolated browser window, or import a <code class="font-mono-num">cookies.txt</code> if Google blocks embedded login.
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={authBusy}
+              onclick={() => void startSignin()}
+              class="px-3.5 h-8 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
+            >
+              Sign in with Google
+            </button>
+            <button
+              type="button"
+              disabled={authBusy}
+              onclick={() => void checkSignin()}
+              class="px-3 h-8 rounded-xl text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] transition"
+            >
+              Check Window
+            </button>
+            <button
+              type="button"
+              onclick={() => (showCookieImport = !showCookieImport)}
+              class="px-3 h-8 rounded-xl text-xs font-medium bg-white/[0.04] hover:bg-white/[0.09] border border-[var(--border-subtle)] text-[var(--fg-1)] transition"
+            >
+              Import cookies.txt
+            </button>
+          </div>
+        </div>
+
+        {#if showCookieImport}
+          <div class="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+            <textarea
+              bind:value={cookieInput}
+              rows="4"
+              placeholder="Paste Netscape cookies.txt contents or Cookie header string from music.youtube.com..."
+              class="w-full p-2.5 rounded-xl bg-black/35 border border-[var(--border-subtle)] focus:border-[var(--accent)] text-xs font-mono-num text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none"
+            ></textarea>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs text-[var(--accent)] hover:underline cursor-pointer">
+                Choose cookies.txt file...
+                <input type="file" accept=".txt,text/plain" onchange={onCookieFile} class="hidden" />
+              </label>
+              <button
+                type="button"
+                disabled={!cookieInput.trim() || authBusy}
+                onclick={() => void importCookies()}
+                class="px-3.5 h-8 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] disabled:opacity-40 transition"
+              >
+                {authBusy ? "Verifying..." : "Verify & Connect"}
+              </button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <div class="space-y-2">
       <div class="text-xs font-medium text-[var(--fg-1)]">Preferred Streaming Quality</div>
@@ -253,19 +437,6 @@
           class="accent-[var(--accent)] size-4"
         />
       </label>
-    </div>
-
-    <div class="flex items-center justify-between p-3.5 rounded-xl bg-black/25 border border-[var(--border-subtle)]">
-      <div class="text-xs text-[var(--fg-1)]">
-        Google / YouTube Music WebView2 sign-in & cookie vault will unlock in <strong class="text-[var(--fg-0)]">Phase 2</strong>.
-      </div>
-      <button
-        type="button"
-        onclick={() => appStore.toast("YouTube Music account sign-in activates in Phase 2", "info")}
-        class="shrink-0 px-3.5 h-8 rounded-xl text-xs font-semibold bg-white/[0.08] hover:bg-white/[0.14] text-[var(--fg-0)] transition"
-      >
-        Connect Account
-      </button>
     </div>
   </section>
 

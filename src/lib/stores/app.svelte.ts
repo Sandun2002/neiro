@@ -1,4 +1,4 @@
-import { api, listenWindowState } from "$lib/ipc";
+import { api, listenWindowState, listenYtmAccount } from "$lib/ipc";
 import { applyThemeToDocument } from "$lib/theme/archetypes";
 import type {
   AppInfo,
@@ -103,10 +103,26 @@ class AppStore {
     this.syncDocumentTheme();
     this.ready = true;
 
-    return listenWindowState((next) => {
+    const unlistenWindow = await listenWindowState((next) => {
       this.windowState = next;
       this.syncDocumentTheme();
     });
+    const unlistenYtm = await listenYtmAccount((account) => {
+      this.ytmAccount = account;
+      if (account.signedIn) {
+        this.toast(
+          account.isPremium
+            ? `Connected ${account.displayName ?? "YouTube Music"} (Premium)`
+            : `Connected ${account.displayName ?? "YouTube Music"}`,
+          "success"
+        );
+      }
+    });
+
+    return () => {
+      unlistenWindow();
+      unlistenYtm();
+    };
   }
 
   syncDocumentTheme(): void {

@@ -106,7 +106,11 @@
         title={playerStore.isPlaying ? "Pause (Space)" : "Play (Space)"}
         aria-label={playerStore.isPlaying ? "Pause" : "Play"}
       >
-        <Icon name={playerStore.isPlaying ? "pause" : "play"} size={16} />
+        {#if playerStore.loadingTrackId === track?.id}
+          <span class="size-4 rounded-full border-2 border-[var(--bg-0)] border-t-transparent animate-spin"></span>
+        {:else}
+          <Icon name={playerStore.isPlaying ? "pause" : "play"} size={16} />
+        {/if}
       </button>
 
       <button
@@ -165,7 +169,9 @@
   <!-- Right: Quality badge, Drawers, Volume -->
   <div class="flex items-center justify-end gap-1.5 min-w-0">
     <span
-      class="hidden lg:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-mono-num font-medium border border-[var(--border-subtle)] bg-white/[0.03] text-[var(--fg-1)] mr-1 truncate max-w-[165px]"
+      class="hidden lg:inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-mono-num font-medium border mr-1 truncate max-w-[175px] {playerStore.activeStream?.isPremiumStream
+        ? 'bg-[var(--glow)] border-[var(--accent)]/45 text-[var(--accent)]'
+        : 'border-[var(--border-subtle)] bg-white/[0.03] text-[var(--fg-1)]'}"
       title="Stream / audio pipeline quality"
     >
       {playerStore.audioQualityLabel}

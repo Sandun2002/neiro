@@ -1,11 +1,39 @@
 <script lang="ts">
   import Icon from "$lib/components/Icon.svelte";
+  import MediaCard from "$lib/components/MediaCard.svelte";
+  import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
+  import type { HomeShelf } from "$lib/types";
   import { formatArtists, formatDurationMs, greetingForHour } from "$lib/utils/format";
 
   const greeting = greetingForHour();
+
+  let shelves = $state<HomeShelf[]>([]);
+  let loadingFeed = $state(true);
+  let feedError = $state<string | null>(null);
+  let lastAuthKey = $state<string | null>(null);
+
+  async function loadHomeFeed() {
+    loadingFeed = true;
+    feedError = null;
+    try {
+      shelves = await api.getHome();
+    } catch (err) {
+      feedError = String(err);
+    } finally {
+      loadingFeed = false;
+    }
+  }
+
+  $effect(() => {
+    const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
+    if (authKey !== lastAuthKey) {
+      lastAuthKey = authKey;
+      void loadHomeFeed();
+    }
+  });
 </script>
 
 <div class="space-y-8 pb-8">
@@ -20,13 +48,13 @@
       <div class="max-w-xl">
         <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-medium bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--accent)] mb-3">
           <Icon name="sparkles" size={12} />
-          <span>Neiro Engine v{appStore.appInfo?.version ?? "0.1.0"} · Rust + Web Audio</span>
+          <span>Neiro Engine v{appStore.appInfo?.version ?? "0.1.0"} · Rust InnerTube + Web Audio</span>
         </div>
         <h1 class="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[var(--fg-0)]">
           {greeting}
         </h1>
         <p class="text-sm text-[var(--fg-1)] mt-2 leading-relaxed">
-          Ultra-lightweight desktop music workspace. Zero bundled Chromium, native Windows 11 Mica, SQLite WAL storage, and a 10-band Web Audio DSP chain.
+          Stream directly from YouTube Music with native Rust InnerTube, Windows 11 Mica, SQLite WAL persistence, and a 10-band Web Audio DSP chain.
         </p>
 
         <div class="flex flex-wrap items-center gap-2.5 mt-5">
@@ -36,7 +64,7 @@
             class="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition shadow-lg"
           >
             <Icon name="search" size={14} />
-            <span>Explore & Search</span>
+            <span>Search YouTube Music</span>
           </button>
           <button
             type="button"
@@ -48,11 +76,11 @@
           </button>
           <button
             type="button"
-            onclick={() => appStore.toggleDrawer("fx")}
+            onclick={() => void loadHomeFeed()}
             class="inline-flex items-center gap-2 h-9 px-3.5 rounded-xl text-xs font-medium bg-white/[0.04] hover:bg-white/[0.09] border border-[var(--border-subtle)] text-[var(--fg-1)] transition"
           >
-            <Icon name="sliders" size={14} />
-            <span>10-Band EQ</span>
+            <Icon name="sparkles" size={13} />
+            <span>Refresh Feed</span>
           </button>
         </div>
       </div>
@@ -62,27 +90,42 @@
         <div class="flex items-center justify-between">
           <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--fg-0)]">
             <Icon name="crown" size={14} class="text-[var(--accent)]" />
-            YouTube Music Premium
+            {appStore.ytmAccount.signedIn
+              ? appStore.ytmAccount.displayName ?? "YouTube Music"
+              : "YouTube Music Premium"}
           </span>
-          <span class="font-mono-num text-[10px] px-2 py-0.5 rounded-full bg-[var(--glow)] text-[var(--accent)]">
-            {appStore.ytmAccount.signedIn ? "Connected" : "Phase 2 Ready"}
+          <span
+            class="font-mono-num text-[10px] px-2 py-0.5 rounded-full {appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium
+              ? 'bg-[var(--accent)] text-[var(--on-accent)] font-semibold'
+              : 'bg-[var(--glow)] text-[var(--accent)]'}"
+          >
+            {#if appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium}
+              Premium Active
+            {:else if appStore.ytmAccount.signedIn}
+              Signed In
+            {:else}
+              Not Connected
+            {/if}
           </span>
         </div>
         <p class="text-xs text-[var(--fg-2)] leading-relaxed">
           {#if appStore.ytmAccount.signedIn}
-            Streaming as {appStore.ytmAccount.displayName ?? "Account"} with {appStore.settings.ytmAudioQuality === "best_premium"
-              ? "256kbps AAC / Opus"
-              : appStore.settings.ytmAudioQuality} quality.
+            Playing with your account ({appStore.settings.ytmAudioQuality === "best_premium"
+              ? "256kbps AAC / Opus Priority"
+              : appStore.settings.ytmAudioQuality}).
           {:else}
-            Configure your Premium audio quality, like sync, and account streaming preferences now. Browser sign-in activates in Phase 2.
+            Sign in with your Google / YouTube Music account to personalize your Home feed and unlock 256kbps Premium streams.
           {/if}
         </p>
         <button
           type="button"
-          onclick={() => appStore.navigate({ kind: "settings", section: "ytm" })}
-          class="w-full h-8 rounded-xl text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-[var(--fg-0)] transition"
+          onclick={() =>
+            appStore.ytmAccount.signedIn
+              ? appStore.navigate({ kind: "settings", section: "ytm" })
+              : void api.openYtmSignin()}
+          class="w-full h-8 rounded-xl text-xs font-medium bg-white/[0.08] hover:bg-white/[0.14] border border-[var(--border-subtle)] text-[var(--fg-0)] transition"
         >
-          Configure YTM & Premium
+          {appStore.ytmAccount.signedIn ? "Manage YTM Account" : "Sign in to YouTube Music"}
         </button>
       </div>
     </div>
@@ -123,25 +166,7 @@
         </div>
       </button>
 
-      <button
-        type="button"
-        onclick={() => appStore.navigate({ kind: "library", tab: "local" })}
-        class="card-surface rounded-2xl p-3.5 flex items-center gap-3.5 text-left transition group"
-      >
-        <div class="size-12 rounded-xl grid place-items-center shrink-0 bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--accent)]">
-          <Icon name="folder" size={20} />
-        </div>
-        <div class="min-w-0 flex-1">
-          <div class="text-sm font-semibold text-[var(--fg-0)] group-hover:text-[var(--accent)] transition">
-            Local Library
-          </div>
-          <div class="text-xs text-[var(--fg-2)]">
-            FLAC, MP3 & Opus folders
-          </div>
-        </div>
-      </button>
-
-      {#each libraryStore.playlists.slice(0, 4) as pl (pl.id)}
+      {#each libraryStore.playlists.slice(0, 5) as pl (pl.id)}
         <button
           type="button"
           onclick={() => appStore.navigate({ kind: "playlist", id: pl.id })}
@@ -166,11 +191,52 @@
     </div>
   </section>
 
-  <!-- Recently Played / Phase 2 Feed Shell -->
-  <section class="space-y-3">
-    <div class="flex items-center justify-between">
-      <h2 class="font-display text-lg font-semibold text-[var(--fg-0)]">Recently Played</h2>
-      {#if libraryStore.history.length > 0}
+  <!-- Live YouTube Music Shelves -->
+  {#if loadingFeed}
+    <section class="space-y-4">
+      <div class="h-5 w-44 rounded-lg bg-white/[0.06] animate-pulse"></div>
+      <div class="flex gap-3.5 overflow-hidden">
+        {#each Array(6) as _}
+          <div class="w-[168px] shrink-0 rounded-2xl p-3 bg-white/[0.03] border border-[var(--border-subtle)] space-y-2.5">
+            <div class="w-full aspect-square rounded-xl bg-white/[0.06] animate-pulse"></div>
+            <div class="h-3.5 w-3/4 rounded bg-white/[0.06] animate-pulse"></div>
+            <div class="h-3 w-1/2 rounded bg-white/[0.04] animate-pulse"></div>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {:else if feedError}
+    <section class="glass-surface rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div>
+        <div class="text-sm font-semibold text-[var(--fg-0)]">Could not fetch YouTube Music feed</div>
+        <p class="text-xs text-[var(--fg-2)] mt-1">{feedError}</p>
+      </div>
+      <button
+        type="button"
+        onclick={() => void loadHomeFeed()}
+        class="px-4 h-8 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)]"
+      >
+        Retry
+      </button>
+    </section>
+  {:else}
+    {#each shelves as shelf (shelf.title)}
+      <section class="space-y-3">
+        <h2 class="font-display text-lg font-semibold text-[var(--fg-0)]">{shelf.title}</h2>
+        <div class="flex gap-3.5 overflow-x-auto scroll-quiet pb-2">
+          {#each shelf.items as item, idx (`${shelf.title}-${idx}`)}
+            <MediaCard {item} />
+          {/each}
+        </div>
+      </section>
+    {/each}
+  {/if}
+
+  <!-- Recently Played -->
+  {#if libraryStore.history.length > 0}
+    <section class="space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="font-display text-lg font-semibold text-[var(--fg-0)]">Recently Played</h2>
         <button
           type="button"
           onclick={() => appStore.navigate({ kind: "library", tab: "history" })}
@@ -178,31 +244,7 @@
         >
           See full history
         </button>
-      {/if}
-    </div>
-
-    {#if libraryStore.history.length === 0}
-      <div class="glass-surface rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div class="flex items-center gap-3.5">
-          <div class="size-11 rounded-xl bg-white/[0.05] border border-[var(--border-subtle)] grid place-items-center text-[var(--fg-1)]">
-            <Icon name="clock" size={18} />
-          </div>
-          <div>
-            <div class="text-sm font-semibold text-[var(--fg-0)]">Your listening history starts here</div>
-            <p class="text-xs text-[var(--fg-2)] mt-0.5">
-              Phase 2 adds live YouTube Music InnerTube feeds, personalised mixes, and Premium audio streaming.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onclick={() => appStore.navigate({ kind: "settings", section: "appearance" })}
-          class="shrink-0 px-3.5 h-8 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-[var(--fg-0)] transition"
-        >
-          Customize Theme
-        </button>
       </div>
-    {:else}
       <div class="space-y-1">
         {#each libraryStore.history.slice(0, 6) as entry (entry.id)}
           <button
@@ -220,6 +262,6 @@
           </button>
         {/each}
       </div>
-    {/if}
-  </section>
+    </section>
+  {/if}
 </div>

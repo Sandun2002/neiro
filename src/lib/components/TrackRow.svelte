@@ -1,0 +1,191 @@
+<script lang="ts">
+  import { api } from "$lib/ipc";
+  import { appStore } from "$lib/stores/app.svelte";
+  import { libraryStore } from "$lib/stores/library.svelte";
+  import { playerStore } from "$lib/stores/player.svelte";
+  import type { Track } from "$lib/types";
+  import { formatDurationMs } from "$lib/utils/format";
+  import Icon from "./Icon.svelte";
+
+  let {
+    track,
+    index,
+    queue,
+    showAlbum = true,
+  }: {
+    track: Track;
+    index: number;
+    queue?: Track[];
+    showAlbum?: boolean;
+  } = $props();
+
+  let menuOpen = $state(false);
+
+  const isCurrent = $derived(playerStore.currentTrack?.id === track.id);
+  const isLoading = $derived(playerStore.loadingTrackId === track.id);
+  const liked = $derived(libraryStore.isLiked(track.id));
+
+  async function addToPlaylist(playlistId: string, playlistName: string) {
+    menuOpen = false;
+    try {
+      await api.addTrackToPlaylist(playlistId, track);
+      await libraryStore.refreshOverview();
+      appStore.toast(`Added "${track.title}" to ${playlistName}`, "success");
+    } catch (err) {
+      appStore.toast(`Failed to add track: ${String(err)}`, "warning");
+    }
+  }
+</script>
+
+<div
+  class="group relative flex items-center gap-3 px-3 py-2 rounded-xl transition {isCurrent
+    ? 'bg-white/[0.08] border border-[var(--accent)]/30'
+    : 'hover:bg-white/[0.05] border border-transparent'}"
+>
+  <!-- Index / Play Trigger -->
+  <button
+    type="button"
+    onclick={() => void playerStore.playTrack(track, queue)}
+    class="size-7 shrink-0 grid place-items-center text-xs font-mono-num text-[var(--fg-2)] group-hover:text-[var(--fg-0)]"
+    aria-label={`Play ${track.title}`}
+  >
+    {#if isLoading}
+      <span class="size-3.5 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin"></span>
+    {:else if isCurrent && playerStore.isPlaying}
+      <Icon name="pause" size={13} class="text-[var(--accent)]" />
+    {:else}
+      <span class="group-hover:hidden {isCurrent ? 'text-[var(--accent)] font-semibold' : ''}">
+        {index + 1}
+      </span>
+      <Icon name="play" size={13} class="hidden group-hover:block text-[var(--accent)]" />
+    {/if}
+  </button>
+
+  <!-- Cover + Title + Artists -->
+  <button
+    type="button"
+    onclick={() => void playerStore.playTrack(track, queue)}
+    class="flex items-center gap-3 min-w-0 flex-1 text-left"
+  >
+    <div class="size-10 shrink-0 rounded-lg overflow-hidden bg-white/[0.06] border border-white/10 grid place-items-center">
+      {#if track.coverUrl}
+        <img src={track.coverUrl} alt={track.title} loading="lazy" class="size-full object-cover" />
+      {:else}
+        <Icon name="music" size={15} class="text-[var(--fg-2)]" />
+      {/if}
+    </div>
+    <div class="min-w-0 flex-1">
+      <div class="text-sm font-medium truncate {isCurrent ? 'text-[var(--accent)]' : 'text-[var(--fg-0)]'}">
+        {track.title}
+      </div>
+      <div class="text-xs text-[var(--fg-2)] truncate flex items-center gap-1">
+        {#if track.artists.length === 0}
+          <span>Unknown Artist</span>
+        {:else}
+          {#each track.artists as artist, i}
+            {#if i > 0}<span>,</span>{/if}
+            {#if artist.id}
+              <span
+                role="link"
+                tabindex="0"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (artist.id) appStore.navigate({ kind: "artist", id: artist.id });
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" && artist.id) {
+                    e.stopPropagation();
+                    appStore.navigate({ kind: "artist", id: artist.id });
+                  }
+                }}
+                class="hover:text-[var(--fg-0)] hover:underline cursor-pointer"
+              >
+                {artist.name}
+              </span>
+            {:else}
+              <span>{artist.name}</span>
+            {/if}
+          {/each}
+        {/if}
+      </div>
+    </div>
+  </button>
+
+  <!-- Album link -->
+  {#if showAlbum}
+    <div class="hidden md:block w-[180px] min-w-0">
+      {#if track.album?.id}
+        <button
+          type="button"
+          onclick={() => track.album?.id && appStore.navigate({ kind: "album", id: track.album.id })}
+          class="text-xs text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:underline truncate max-w-full text-left"
+        >
+          {track.album.name}
+        </button>
+      {:else if track.album?.name}
+        <span class="text-xs text-[var(--fg-2)] truncate block">{track.album.name}</span>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Actions: Like, Add to Playlist, Duration -->
+  <div class="flex items-center gap-1.5 shrink-0">
+    <button
+      type="button"
+      onclick={() => void libraryStore.toggleLike(track)}
+      class="size-7 grid place-items-center rounded-lg transition {liked
+        ? 'text-[var(--accent)]'
+        : 'text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06]'}"
+      title={liked ? "Unlike" : "Like"}
+      aria-label="Toggle like"
+    >
+      <Icon name={liked ? "heart-filled" : "heart"} size={14} />
+    </button>
+
+    <div class="relative">
+      <button
+        type="button"
+        onclick={() => (menuOpen = !menuOpen)}
+        class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06] transition"
+        title="Add to playlist"
+        aria-label="Add to playlist"
+      >
+        <Icon name="plus" size={14} />
+      </button>
+
+      {#if menuOpen}
+        <div class="absolute right-0 top-8 z-50 w-48 rounded-xl bg-[var(--bg-1)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
+          <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+            Add to playlist
+          </div>
+          {#if libraryStore.playlists.length === 0}
+            <button
+              type="button"
+              onclick={() => {
+                menuOpen = false;
+                appStore.createPlaylistOpen = true;
+              }}
+              class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--accent)] hover:bg-white/[0.06]"
+            >
+              + New Playlist
+            </button>
+          {:else}
+            {#each libraryStore.playlists as pl (pl.id)}
+              <button
+                type="button"
+                onclick={() => void addToPlaylist(pl.id, pl.name)}
+                class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06] truncate"
+              >
+                {pl.name}
+              </button>
+            {/each}
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    <span class="font-mono-num text-xs text-[var(--fg-2)] w-11 text-right">
+      {formatDurationMs(track.durationMs)}
+    </span>
+  </div>
+</div>

@@ -2,12 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AlbumDetail,
   AppInfo,
   AppSettings,
+  ArtistDetail,
   HistoryEntry,
+  HomeShelf,
   LibrarySearchResult,
   PlaylistDetail,
   PlaylistSummary,
+  RemotePlaylistDetail,
+  SearchResults,
+  StreamMeta,
   Track,
   WindowRuntimeState,
   YtmAccountStatus,
@@ -164,6 +170,13 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
       return [] as T;
     case "library_search":
       return { tracks: [], playlists: [] } as T;
+    case "provider_home":
+      return [] as T;
+    case "provider_search":
+      return { tracks: [], albums: [], artists: [], playlists: [] } as T;
+    case "provider_suggest":
+    case "provider_radio":
+      return [] as T;
     case "ytm_account_status":
     case "ytm_account_disconnect":
       return {
@@ -204,10 +217,29 @@ export const api = {
   getLikedTracks: () => call<Track[]>("library_liked"),
   toggleLike: (track: Track) => call<boolean>("library_toggle_like", { track }),
   getHistory: (limit = 50) => call<HistoryEntry[]>("library_history", { limit }),
+  recordPlay: (track: Track, msPlayed: number, skipped: boolean) =>
+    call<void>("library_record_play", { track, msPlayed, skipped }),
   clearHistory: () => call<void>("library_clear_history"),
   searchLibrary: (query: string) => call<LibrarySearchResult>("library_search", { query }),
 
+  getHome: () => call<HomeShelf[]>("provider_home"),
+  search: (query: string, filter?: string) =>
+    call<SearchResults>("provider_search", { query, filter }),
+  suggest: (query: string) => call<string[]>("provider_suggest", { query }),
+  getAlbum: (browseId: string) => call<AlbumDetail>("provider_album", { browseId }),
+  getArtist: (browseId: string) => call<ArtistDetail>("provider_artist", { browseId }),
+  getRemotePlaylist: (browseId: string) =>
+    call<RemotePlaylistDetail>("provider_playlist", { browseId }),
+  getRadio: (videoId: string) => call<Track[]>("provider_radio", { videoId }),
+
+  resolveStream: (videoId: string) => call<StreamMeta>("player_resolve_stream", { videoId }),
+  warmStream: (videoId: string) => call<void>("player_warm_stream", { videoId }),
+
   getYtmAccountStatus: () => call<YtmAccountStatus>("ytm_account_status"),
+  openYtmSignin: () => call<void>("ytm_open_signin"),
+  finishYtmSignin: () => call<YtmAccountStatus>("ytm_finish_signin"),
+  importYtmCookies: (rawText: string) => call<YtmAccountStatus>("ytm_import_cookies", { rawText }),
+  refreshYtmAccount: () => call<YtmAccountStatus>("ytm_refresh_account"),
   disconnectYtmAccount: () => call<YtmAccountStatus>("ytm_account_disconnect"),
 };
 
@@ -216,6 +248,15 @@ export async function listenWindowState(
 ): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   return listen<WindowRuntimeState>("neiro:window-state", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenYtmAccount(
+  handler: (account: YtmAccountStatus) => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<YtmAccountStatus>("neiro:ytm-account", (event) => {
     handler(event.payload);
   });
 }

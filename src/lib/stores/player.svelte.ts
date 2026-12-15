@@ -1,6 +1,8 @@
 import { AudioEngine } from "$lib/audio/engine";
-import type { AudioEffects, Track } from "$lib/types";
+import { api } from "$lib/ipc";
+import type { AudioEffects, StreamMeta, Track } from "$lib/types";
 import { appStore } from "./app.svelte";
+import { libraryStore } from "./library.svelte";
 
 export type RepeatMode = "off" | "all" | "one";
 
@@ -11,6 +13,8 @@ class PlayerStore {
   queue = $state<Track[]>([]);
   queueIndex = $state(-1);
   isPlaying = $state(false);
+  loadingTrackId = $state<string | null>(null);
+  activeStream = $state<StreamMeta | null>(null);
   currentTime = $state(0);
   duration = $state(0);
   shuffle = $state(false);
@@ -33,9 +37,20 @@ class PlayerStore {
   }
 
   get audioQualityLabel(): string {
+    if (this.currentTrack?.isLocal) return "Local Lossless / Source";
+    if (this.activeStream && this.activeStream.videoId === this.currentTrack?.providerId) {
+      const bitrate = this.activeStream.bitrateKbps ? `${this.activeStream.bitrateKbps}k ` : "";
+      const codec = this.activeStream.codec?.includes("mp4a")
+        ? "AAC"
+        : this.activeStream.codec?.includes("opus")
+          ? "Opus"
+          : "Audio";
+      return this.activeStream.isPremiumStream
+        ? `${bitrate}${codec} · Premium`
+        : `${bitrate}${codec}`;
+    }
     const q = appStore.settings.ytmAudioQuality;
     const signedInPremium = appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium;
-    if (this.currentTrack?.isLocal) return "Local Lossless / Source";
     if (q === "best_premium") {
       return signedInPremium ? "256k AAC · YTM Premium" : "Best · Premium Ready";
     }
@@ -49,6 +64,13 @@ class PlayerStore {
   }
 
   async playTrack(track: Track, newQueue?: Track[]): Promise<void> {
+    if (this.currentTrack && this.currentTime >= 10) {
+      const prev = this.currentTrack;
+      const ms = Math.round(this.currentTime * 1000);
+      const skipped = this.duration > 0 && this.currentTime < this.duration * 0.6;
+      void api.recordPlay(prev, ms, skipped).then(() => libraryStore.refreshOverview());
+    }
+
     if (newQueue) {
       this.queue = newQueue;
       this.queueIndex = newQueue.findIndex((t) => t.id === track.id);
@@ -63,14 +85,62 @@ class PlayerStore {
     }
 
     this.currentTrack = track;
+    this.activeStream = null;
     this.currentTime = 0;
     this.duration = (track.durationMs ?? 0) / 1000;
     this.syncWithSettings();
 
     if (track.isLocal && track.id) {
       await this.engine.loadAndPlay(`neiro-media://local/${encodeURIComponent(track.id)}`);
-    } else {
-      appStore.toast("YouTube Music streaming activates in Phase 2", "info");
+      this.warmUpcomingTrack();
+      return;
+    }
+
+    this.loadingTrackId = track.id;
+    try {
+      const meta = await api.resolveStream(track.providerId);
+      if (this.currentTrack?.id !== track.id) return;
+      this.activeStream = meta;
+      if (meta.durationMs && this.duration <= 0) {
+        this.duration = meta.durationMs / 1000;
+      }
+      await this.engine.loadAndPlay(meta.streamUrl);
+
+      if ((!newQueue || newQueue.length <= 1) && appStore.settings.autoplayRadio) {
+        void this.populateRadio(track.providerId);
+      } else {
+        this.warmUpcomingTrack();
+      }
+    } catch (err) {
+      if (this.currentTrack?.id === track.id) {
+        appStore.toast(`Stream error: ${String(err)}`, "warning");
+      }
+    } finally {
+      if (this.loadingTrackId === track.id) {
+        this.loadingTrackId = null;
+      }
+    }
+  }
+
+  private async populateRadio(videoId: string): Promise<void> {
+    try {
+      const radioTracks = await api.getRadio(videoId);
+      const existing = new Set(this.queue.map((t) => t.id));
+      const additions = radioTracks.filter((t) => !existing.has(t.id));
+      if (additions.length > 0) {
+        this.queue = [...this.queue, ...additions];
+        this.warmUpcomingTrack();
+      }
+    } catch {
+      // Radio auto-fill is best-effort
+    }
+  }
+
+  private warmUpcomingTrack(): void {
+    if (!appStore.settings.prepareUpcoming) return;
+    const next = this.queue[this.queueIndex + 1];
+    if (next && !next.isLocal && next.providerId) {
+      void api.warmStream(next.providerId).catch(() => {});
     }
   }
 
