@@ -150,10 +150,17 @@ pub fn handle_media_request_async(
 }
 
 async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let cors_origin = allowed_origin(
+        request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+    );
+
     if request.method() == Method::OPTIONS {
         return Response::builder()
             .status(StatusCode::NO_CONTENT)
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
             .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
             .header(
@@ -167,11 +174,15 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
 
     let uri = request.uri().to_string();
     let Some((kind, id)) = parse_media_route(&uri) else {
-        return json_response(StatusCode::BAD_REQUEST, r#"{"error":"invalid uri"}"#);
+        return json_error_with_origin(StatusCode::BAD_REQUEST, "invalid uri", cors_origin);
     };
 
     if kind == "health" {
-        return json_response(StatusCode::OK, r#"{"ok":true,"scheme":"neiro-media"}"#);
+        return json_response_with_origin(
+            StatusCode::OK,
+            r#"{"ok":true,"scheme":"neiro-media"}"#,
+            cors_origin,
+        );
     }
 
     let range_header = request
@@ -182,25 +193,29 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
 
     if kind == "local" {
         if id.is_empty() {
-            return json_response(StatusCode::BAD_REQUEST, r#"{"error":"missing track id"}"#);
+            return json_error_with_origin(StatusCode::BAD_REQUEST, "missing track id", cors_origin);
         }
         let Some(db) = app.try_state::<Database>() else {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"error":"db unavailable"}"#,
+                "db unavailable",
+                cors_origin,
             );
         };
         let path = match db.resolve_media_path(&id) {
             Ok(Some(p)) => p,
-            Ok(None) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"media not found"}"#),
+            Ok(None) => {
+                return json_error_with_origin(StatusCode::NOT_FOUND, "media not found", cors_origin)
+            }
             Err(e) => {
-                return json_response(
+                return json_error_with_origin(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!(r#"{{"error":"{}"}}"#, e),
+                    e.to_string(),
+                    cors_origin,
                 )
             }
         };
-        return serve_file_with_range(&path, range_header.as_deref());
+        return serve_file_with_range(&path, range_header.as_deref(), cors_origin);
     }
 
     if kind == "stream" {
@@ -219,38 +234,47 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
                 ytm.invalidate_stream(&id).await;
             }
         }
-        return serve_remote_stream(app, &id, range_header.as_deref()).await;
+        return serve_remote_stream(app, &id, range_header.as_deref(), cors_origin).await;
     }
 
     if kind == "cover" {
         if id.is_empty() {
-            return json_response(StatusCode::BAD_REQUEST, r#"{"error":"missing track id"}"#);
+            return json_error_with_origin(StatusCode::BAD_REQUEST, "missing track id", cors_origin);
         }
         let Some(db) = app.try_state::<Database>() else {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"error":"db unavailable"}"#,
+                "db unavailable",
+                cors_origin,
             );
         };
         let Ok(app_data) = app.path().app_data_dir() else {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"error":"app_data_dir unavailable"}"#,
+                "app_data_dir unavailable",
+                cors_origin,
             );
         };
         let filename = match db.resolve_cover_filename(&id) {
             Ok(Some(f)) => f,
-            Ok(None) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"cover not found"}"#),
+            Ok(None) => {
+                return json_error_with_origin(StatusCode::NOT_FOUND, "cover not found", cors_origin)
+            }
             Err(e) => {
-                return json_response(
+                return json_error_with_origin(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    &format!(r#"{{"error":"{}"}}"#, e),
+                    e.to_string(),
+                    cors_origin,
                 )
             }
         };
         let cover_path = local::covers_dir(&app_data).join(filename);
         let Ok(bytes) = std::fs::read(&cover_path) else {
-            return json_response(StatusCode::NOT_FOUND, r#"{"error":"cover file missing"}"#);
+            return json_error_with_origin(
+                StatusCode::NOT_FOUND,
+                "cover file missing",
+                cors_origin,
+            );
         };
         let mime = guess_mime(&cover_path);
         return Response::builder()
@@ -258,47 +282,57 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
             .header(header::CONTENT_TYPE, mime)
             .header(header::CONTENT_LENGTH, bytes.len().to_string())
             .header(header::CACHE_CONTROL, "public, max-age=86400")
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .body(bytes)
             .unwrap_or_else(|_| {
-                json_response(
+                json_error_with_origin(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    r#"{"error":"response build"}"#,
+                    "response build",
+                    cors_origin,
                 )
             });
     }
 
-    json_response(StatusCode::NOT_FOUND, r#"{"error":"unknown media host"}"#)
+    json_error_with_origin(StatusCode::NOT_FOUND, "unknown media host", cors_origin)
 }
 
 async fn serve_remote_stream(
     app: &AppHandle,
     video_id: &str,
     range_header: Option<&str>,
+    cors_origin: &str,
 ) -> Response<Vec<u8>> {
     // 0. Instant Spotify-style bounded disk cache hit (0 network, < 1ms)
     if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
         if let Some((audio_path, meta)) = disk_cache.lookup(video_id) {
-            return serve_file_with_range_inner(&audio_path, Some(&meta.mime), range_header);
+            return serve_file_with_range_inner(
+                &audio_path,
+                Some(&meta.mime),
+                range_header,
+                cors_origin,
+            );
         }
     }
 
     let Some(db) = app.try_state::<Database>() else {
-        return json_response(
+        return json_error_with_origin(
             StatusCode::INTERNAL_SERVER_ERROR,
-            r#"{"error":"db unavailable"}"#,
+            "db unavailable",
+            cors_origin,
         );
     };
     let Some(ytm) = app.try_state::<YtMusicService>() else {
-        return json_response(
+        return json_error_with_origin(
             StatusCode::INTERNAL_SERVER_ERROR,
-            r#"{"error":"ytmusic service unavailable"}"#,
+            "ytmusic service unavailable",
+            cors_origin,
         );
     };
     let Some(buffer_cache) = app.try_state::<AudioBufferCache>() else {
-        return json_response(
+        return json_error_with_origin(
             StatusCode::INTERNAL_SERVER_ERROR,
-            r#"{"error":"audio buffer cache unavailable"}"#,
+            "audio buffer cache unavailable",
+            cors_origin,
         );
     };
 
@@ -317,6 +351,7 @@ async fn serve_remote_stream(
                     req_start,
                     req_end_opt,
                     range_header.is_some(),
+                    cors_origin,
                 );
                 if !state.complete && !state.downloading {
                     state.failed = false;
@@ -351,6 +386,7 @@ async fn serve_remote_stream(
                             req_start,
                             req_end_opt,
                             range_header.is_some(),
+                            cors_origin,
                         );
                     }
                     if !state.downloading || state.failed {
@@ -374,9 +410,10 @@ async fn serve_remote_stream(
     let settings = match db.get_settings() {
         Ok(s) => s,
         Err(e) => {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                &format!(r#"{{"error":"{}"}}"#, e),
+                e.to_string(),
+                cors_origin,
             )
         }
     };
@@ -384,10 +421,7 @@ async fn serve_remote_stream(
     let mut info = match ytm.resolve_stream(video_id, &settings, &db).await {
         Ok(s) => s,
         Err(e) => {
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                &format!(r#"{{"error":"{}"}}"#, e),
-            )
+            return json_error_with_origin(StatusCode::BAD_GATEWAY, e.to_string(), cors_origin)
         }
     };
 
@@ -412,10 +446,7 @@ async fn serve_remote_stream(
         {
             Ok(r) => r,
             Err(e) => {
-                return json_response(
-                    StatusCode::BAD_GATEWAY,
-                    &format!(r#"{{"error":"{}"}}"#, e),
-                )
+                return json_error_with_origin(StatusCode::BAD_GATEWAY, e, cors_origin)
             }
         };
 
@@ -438,9 +469,10 @@ async fn serve_remote_stream(
         let bytes = match resp.bytes().await {
             Ok(b) => b.to_vec(),
             Err(e) => {
-                return json_response(
+                return json_error_with_origin(
                     StatusCode::BAD_GATEWAY,
-                    &format!(r#"{{"error":"upstream body failed: {}"}}"#, e),
+                    format!("upstream body failed: {e}"),
+                    cors_origin,
                 )
             }
         };
@@ -450,13 +482,14 @@ async fn serve_remote_stream(
             && is_valid_audio_payload(&content_type, &bytes);
 
         if !is_valid {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::BAD_GATEWAY,
-                &format!(
-                    r#"{{"error":"invalid upstream audio payload (status {}, type {})"}}"#,
+                format!(
+                    "invalid upstream audio payload (status {}, type {})",
                     status.as_u16(),
                     content_type
                 ),
+                cors_origin,
             );
         }
 
@@ -505,7 +538,7 @@ async fn serve_remote_stream(
             .header(header::CONTENT_TYPE, content_type)
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, bytes.len().to_string())
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
                 "content-length, content-range, accept-ranges",
@@ -514,9 +547,10 @@ async fn serve_remote_stream(
             builder = builder.header(header::CONTENT_RANGE, cr);
         }
         return builder.body(bytes).unwrap_or_else(|_| {
-            json_response(
+            json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"error":"response build"}"#,
+                "response build",
+                cors_origin,
             )
         });
     }
@@ -535,12 +569,7 @@ async fn serve_remote_stream(
     .await
     {
         Ok(r) => r,
-        Err(e) => {
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                &format!(r#"{{"error":"{}"}}"#, e),
-            )
-        }
+        Err(e) => return json_error_with_origin(StatusCode::BAD_GATEWAY, e, cors_origin),
     };
 
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -559,9 +588,10 @@ async fn serve_remote_stream(
     let bytes = match resp.bytes().await {
         Ok(b) => b.to_vec(),
         Err(e) => {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::BAD_GATEWAY,
-                &format!(r#"{{"error":"upstream body failed: {}"}}"#, e),
+                format!("upstream body failed: {e}"),
+                cors_origin,
             )
         }
     };
@@ -571,7 +601,7 @@ async fn serve_remote_stream(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, bytes.len().to_string())
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             "content-length, content-range, accept-ranges",
@@ -582,9 +612,10 @@ async fn serve_remote_stream(
     }
 
     builder.body(bytes).unwrap_or_else(|_| {
-        json_response(
+        json_error_with_origin(
             StatusCode::INTERNAL_SERVER_ERROR,
-            r#"{"error":"response build"}"#,
+            "response build",
+            cors_origin,
         )
     })
 }
@@ -594,12 +625,14 @@ fn build_buffered_response(
     req_start: u64,
     req_end_opt: Option<u64>,
     had_range_header: bool,
+    cors_origin: &str,
 ) -> Response<Vec<u8>> {
     let available = state.data.len() as u64;
     if req_start >= available {
-        return json_response(
+        return json_error_with_origin(
             StatusCode::RANGE_NOT_SATISFIABLE,
-            r#"{"error":"range out of bounds"}"#,
+            "range out of bounds",
+            cors_origin,
         );
     }
 
@@ -619,7 +652,7 @@ fn build_buffered_response(
             .header(header::CONTENT_TYPE, state.mime.as_str())
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, slice.len().to_string())
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
                 "content-length, content-range, accept-ranges",
@@ -642,7 +675,7 @@ fn build_buffered_response(
             header::CONTENT_RANGE,
             format!("bytes {req_start}-{end_idx}/{total_str}"),
         )
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
         .header(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             "content-length, content-range, accept-ranges",
@@ -1104,26 +1137,32 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
     }
 }
 
-fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Vec<u8>> {
-    serve_file_with_range_inner(path, None, range_header)
+fn serve_file_with_range(
+    path: &Path,
+    range_header: Option<&str>,
+    cors_origin: &str,
+) -> Response<Vec<u8>> {
+    serve_file_with_range_inner(path, None, range_header, cors_origin)
 }
 
 fn serve_file_with_range_inner(
     path: &Path,
     mime_override: Option<&str>,
     range_header: Option<&str>,
+    cors_origin: &str,
 ) -> Response<Vec<u8>> {
     let mut file = match File::open(path) {
         Ok(f) => f,
-        Err(_) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"file missing"}"#),
+        Err(_) => return json_error_with_origin(StatusCode::NOT_FOUND, "file missing", cors_origin),
     };
 
     let size = match file.metadata() {
         Ok(m) => m.len(),
         Err(_) => {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"error":"stat failed"}"#,
+                "stat failed",
+                cors_origin,
             )
         }
     };
@@ -1135,9 +1174,10 @@ fn serve_file_with_range_inner(
         let len = (capped_end - start + 1) as usize;
         let mut buf = vec![0u8; len];
         if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"error":"read failed"}"#,
+                "read failed",
+                cors_origin,
             );
         }
 
@@ -1150,24 +1190,26 @@ fn serve_file_with_range_inner(
                 header::CONTENT_RANGE,
                 format!("bytes {}-{}/{}", start, capped_end, size),
             )
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
                 "content-length, content-range, accept-ranges",
             )
             .body(buf)
             .unwrap_or_else(|_| {
-                json_response(
+                json_error_with_origin(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    r#"{"error":"response build"}"#,
+                    "response build",
+                    cors_origin,
                 )
             })
     } else {
         let mut buf = Vec::with_capacity(size.min(16 * 1024 * 1024) as usize);
         if file.read_to_end(&mut buf).is_err() {
-            return json_response(
+            return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"error":"read failed"}"#,
+                "read failed",
+                cors_origin,
             );
         }
 
@@ -1176,16 +1218,17 @@ fn serve_file_with_range_inner(
             .header(header::CONTENT_TYPE, mime)
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, buf.len().to_string())
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
                 "content-length, content-range, accept-ranges",
             )
             .body(buf)
             .unwrap_or_else(|_| {
-                json_response(
+                json_error_with_origin(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    r#"{"error":"response build"}"#,
+                    "response build",
+                    cors_origin,
                 )
             })
     }
@@ -1237,11 +1280,45 @@ fn guess_mime(path: &Path) -> &'static str {
     }
 }
 
-fn json_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {
+fn allowed_origin(request_origin: Option<&str>) -> &'static str {
+    match request_origin {
+        Some("http://tauri.localhost") => "http://tauri.localhost",
+        Some("https://tauri.localhost") => "https://tauri.localhost",
+        Some("tauri://localhost") => "tauri://localhost",
+        #[cfg(debug_assertions)]
+        Some("http://localhost:1420") => "http://localhost:1420",
+        _ => {
+            #[cfg(target_os = "windows")]
+            {
+                "http://tauri.localhost"
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                "tauri://localhost"
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn json_error(status: StatusCode, msg: impl AsRef<str>) -> Response<Vec<u8>> {
+    json_error_with_origin(status, msg, allowed_origin(None))
+}
+
+fn json_error_with_origin(
+    status: StatusCode,
+    msg: impl AsRef<str>,
+    origin: &str,
+) -> Response<Vec<u8>> {
+    let body = serde_json::json!({ "error": msg.as_ref() }).to_string();
+    json_response_with_origin(status, &body, origin)
+}
+
+fn json_response_with_origin(status: StatusCode, body: &str, origin: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
         .body(body.as_bytes().to_vec())
         .unwrap_or_default()
 }
@@ -1249,6 +1326,36 @@ fn json_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_error_escapes_quotes_backslashes_and_newlines() {
+        let resp = json_error(StatusCode::BAD_GATEWAY, "bad \"quote\" \\ line\nnext");
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(resp.body()).expect("valid json error body");
+        assert_eq!(parsed["error"], "bad \"quote\" \\ line\nnext");
+    }
+
+    #[test]
+    fn cors_origin_is_scoped_to_webview_origins() {
+        assert_eq!(
+            allowed_origin(Some("http://tauri.localhost")),
+            "http://tauri.localhost"
+        );
+        assert_eq!(
+            allowed_origin(Some("https://tauri.localhost")),
+            "https://tauri.localhost"
+        );
+        assert_eq!(
+            allowed_origin(Some("tauri://localhost")),
+            "tauri://localhost"
+        );
+        assert_ne!(allowed_origin(Some("https://evil.example")), "*");
+        assert_ne!(
+            allowed_origin(Some("https://evil.example")),
+            "https://evil.example"
+        );
+    }
 
     #[test]
     fn parses_windows_localhost_and_legacy_media_routes() {

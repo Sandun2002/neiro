@@ -900,26 +900,52 @@ impl Database {
     pub fn save_ytm_cookies(&self, cookies: &[YtmCookie]) -> AppResult<()> {
         let conn = self.lock()?;
         let json = serde_json::to_string(cookies)?;
+        let protected = crate::ytmusic::auth::protect_secret(json.as_bytes())?;
+        let stored = String::from_utf8(protected)
+            .map_err(|e| AppError::Internal(format!("protected cookie payload not utf-8: {e}")))?;
         conn.execute(
             "INSERT INTO ytm_cookies (id, cookies_json, updated_at)
              VALUES (1, ?, ?)
              ON CONFLICT(id) DO UPDATE SET cookies_json = excluded.cookies_json, updated_at = excluded.updated_at",
-            params![json, Utc::now().timestamp_millis()],
+            params![stored, Utc::now().timestamp_millis()],
         )?;
         Ok(())
     }
 
     pub fn get_ytm_cookies(&self) -> AppResult<Vec<YtmCookie>> {
         let conn = self.lock()?;
-        let json: Option<String> = conn
+        let stored: Option<String> = conn
             .query_row("SELECT cookies_json FROM ytm_cookies WHERE id = 1", [], |row| {
                 row.get(0)
             })
             .optional()?;
-        match json {
-            Some(s) => Ok(serde_json::from_str::<Vec<YtmCookie>>(&s).unwrap_or_default()),
-            None => Ok(Vec::new()),
+        let Some(raw) = stored else {
+            return Ok(Vec::new());
+        };
+        if raw.starts_with(crate::ytmusic::auth::DPAPI_PREFIX) {
+            let decrypted = crate::ytmusic::auth::unprotect_secret(raw.as_bytes())?;
+            let text = String::from_utf8(decrypted)
+                .map_err(|e| AppError::Internal(format!("decrypted cookies not utf-8: {e}")))?;
+            return Ok(serde_json::from_str::<Vec<YtmCookie>>(&text).unwrap_or_default());
         }
+        if raw.trim_start().starts_with('[') {
+            let cookies = serde_json::from_str::<Vec<YtmCookie>>(&raw).unwrap_or_default();
+            #[cfg(target_os = "windows")]
+            if !cookies.is_empty() {
+                if let Ok(json) = serde_json::to_string(&cookies) {
+                    if let Ok(protected) = crate::ytmusic::auth::protect_secret(json.as_bytes()) {
+                        if let Ok(encrypted_str) = String::from_utf8(protected) {
+                            let _ = conn.execute(
+                                "UPDATE ytm_cookies SET cookies_json = ?, updated_at = ? WHERE id = 1",
+                                params![encrypted_str, Utc::now().timestamp_millis()],
+                            );
+                        }
+                    }
+                }
+            }
+            return Ok(cookies);
+        }
+        Ok(Vec::new())
     }
 
     pub fn clear_ytm_account(&self) -> AppResult<YtmAccountStatus> {
@@ -1459,6 +1485,42 @@ mod tests {
         assert!(loaded.is_premium);
         assert_eq!(loaded.display_name.as_deref(), Some("Alex"));
         assert_eq!(db.get_ytm_cookies().unwrap().len(), 1);
+
+        #[cfg(target_os = "windows")]
+        {
+            let stored_raw: String = db
+                .lock()
+                .unwrap()
+                .query_row("SELECT cookies_json FROM ytm_cookies WHERE id = 1", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert!(stored_raw.starts_with(crate::ytmusic::auth::DPAPI_PREFIX));
+        }
+
+        // Legacy plaintext migration test
+        let legacy_json = r#"[{"name":"SAPISID","value":"legacy-secret","domain":".youtube.com","path":"/","secure":true,"expires":null}]"#;
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO ytm_cookies (id, cookies_json, updated_at) VALUES (1, ?, 1)",
+                params![legacy_json],
+            )
+            .unwrap();
+        let migrated = db.get_ytm_cookies().unwrap();
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].value, "legacy-secret");
+        #[cfg(target_os = "windows")]
+        {
+            let stored_after: String = db
+                .lock()
+                .unwrap()
+                .query_row("SELECT cookies_json FROM ytm_cookies WHERE id = 1", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert!(stored_after.starts_with(crate::ytmusic::auth::DPAPI_PREFIX));
+        }
 
         let cleared = db.clear_ytm_account().unwrap();
         assert!(!cleared.signed_in);

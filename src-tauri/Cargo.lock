@@ -2032,6 +2032,7 @@ dependencies = [
 name = "neiro"
 version = "0.1.7"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "discord-rich-presence",
  "lofty",
@@ -2050,6 +2051,7 @@ dependencies = [
  "uuid 1.29.3",
  "walkdir",
  "window-vibrancy 0.6.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

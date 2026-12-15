@@ -1,9 +1,11 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewWindow};
 
 use crate::error::{AppError, AppResult};
 use crate::models::{WindowBounds, WindowRuntimeState};
+
+static MICA_SUPPORTED: OnceLock<bool> = OnceLock::new();
 
 pub const MAIN_MIN_WIDTH: f64 = 960.0;
 pub const MAIN_MIN_HEIGHT: f64 = 600.0;
@@ -25,18 +27,23 @@ impl Default for WindowManager {
 }
 
 pub fn mica_supported() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        windows_build_number().map(|b| b >= 22621).unwrap_or(false)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    *MICA_SUPPORTED.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            windows_build_number().map(|b| b >= 22621).unwrap_or(false)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    })
 }
 
 #[cfg(target_os = "windows")]
 fn windows_build_number() -> Option<u32> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     // Check kernel/OS version via `std::process` or registry/ntdll; reading CurrentBuildNumber from registry avoids extra deps.
     let output = std::process::Command::new("reg")
         .args([
@@ -45,6 +52,7 @@ fn windows_build_number() -> Option<u32> {
             "/v",
             "CurrentBuildNumber",
         ])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);

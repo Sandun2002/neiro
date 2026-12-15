@@ -1,14 +1,140 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use chrono::Utc;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::models::YtmCookie;
 
 pub const ORIGIN: &str = "https://music.youtube.com";
+pub const DPAPI_PREFIX: &str = "dpapi:v1:";
+
+pub fn protect_secret(plaintext: &[u8]) -> AppResult<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        };
+
+        let mut in_blob = CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(plaintext.len())
+                .map_err(|_| AppError::InvalidInput("secret too large for DPAPI".into()))?,
+            pbData: if plaintext.is_empty() {
+                null_mut()
+            } else {
+                plaintext.as_ptr() as *mut u8
+            },
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: null_mut(),
+        };
+
+        let ok = unsafe {
+            CryptProtectData(
+                &mut in_blob,
+                null(),
+                null(),
+                null_mut(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 {
+            return Err(AppError::Internal(format!(
+                "DPAPI CryptProtectData failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        let encrypted =
+            unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }
+                .to_vec();
+        unsafe {
+            LocalFree(out_blob.pbData as *mut _);
+        }
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode(encrypted);
+        let mut out = Vec::with_capacity(DPAPI_PREFIX.len() + encoded.len());
+        out.extend_from_slice(DPAPI_PREFIX.as_bytes());
+        out.extend_from_slice(encoded.as_bytes());
+        Ok(out)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(plaintext.to_vec())
+    }
+}
+
+pub fn unprotect_secret(blob: &[u8]) -> AppResult<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        };
+
+        let raw_b64 = blob
+            .strip_prefix(DPAPI_PREFIX.as_bytes())
+            .ok_or_else(|| AppError::InvalidInput("missing dpapi:v1: prefix".into()))?;
+        let encrypted = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .map_err(|e| AppError::Internal(format!("invalid DPAPI base64 payload: {e}")))?;
+
+        let mut in_blob = CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(encrypted.len())
+                .map_err(|_| AppError::InvalidInput("encrypted secret too large".into()))?,
+            pbData: if encrypted.is_empty() {
+                null_mut()
+            } else {
+                encrypted.as_ptr() as *mut u8
+            },
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: null_mut(),
+        };
+
+        let ok = unsafe {
+            CryptUnprotectData(
+                &mut in_blob,
+                null_mut(),
+                null(),
+                null_mut(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 {
+            return Err(AppError::Internal(format!(
+                "DPAPI CryptUnprotectData failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        let plaintext =
+            unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }
+                .to_vec();
+        unsafe {
+            LocalFree(out_blob.pbData as *mut _);
+        }
+        Ok(plaintext)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(blob.to_vec())
+    }
+}
 
 fn sha1_hex(input: &str) -> String {
     let mut hasher = Sha1::new();
@@ -248,5 +374,18 @@ mod tests {
         let raw_parsed = parse_cookies_input(raw);
         assert_eq!(raw_parsed.len(), 2);
         assert!(is_signed_in_cookies(&raw_parsed));
+    }
+
+    #[test]
+    fn protect_and_unprotect_secret_round_trip() {
+        let payload = br#"[{"name":"SAPISID","value":"secret-cookie"}]"#;
+        let protected = protect_secret(payload).expect("protect secret");
+        #[cfg(target_os = "windows")]
+        {
+            assert!(protected.starts_with(DPAPI_PREFIX.as_bytes()));
+            assert_ne!(protected.as_slice(), payload);
+        }
+        let restored = unprotect_secret(&protected).expect("unprotect secret");
+        assert_eq!(restored, payload);
     }
 }
