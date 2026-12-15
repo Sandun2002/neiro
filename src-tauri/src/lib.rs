@@ -1,0 +1,136 @@
+mod commands;
+mod db;
+mod error;
+mod media_protocol;
+mod models;
+mod window;
+
+use serde_json::{Map, Value};
+use tauri::{Manager, WindowEvent};
+
+use crate::db::Database;
+use crate::window::WindowManager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .register_uri_scheme_protocol("neiro-media", |ctx, request| {
+            media_protocol::handle_media_request(ctx.app_handle(), request)
+        })
+        .setup(|app| {
+            let app_data = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("failed to resolve app data dir: {e}"))?;
+            let db_path = app_data.join("neiro.db");
+            let database = Database::open(&db_path)?;
+
+            let mut settings = database.get_settings()?;
+            if !settings.onboarded {
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4);
+                let suggested = commands::suggested_performance_mode(threads);
+                let mut patch = Map::new();
+                patch.insert("performance".into(), Value::String(suggested));
+                patch.insert("onboarded".into(), Value::Bool(true));
+                settings = database.update_settings(patch)?;
+            }
+
+            let saved_bounds = database.get_window_state()?;
+            app.manage(database);
+            app.manage(WindowManager::default());
+
+            if let Some(win) = app.get_webview_window("main") {
+                if let Some(ref bounds) = saved_bounds {
+                    window::restore_window_bounds(&win, bounds);
+                }
+                window::apply_mica(&win, settings.mica);
+
+                if let Ok(mut guard) = app.state::<WindowManager>().state.lock() {
+                    guard.maximized = win.is_maximized().unwrap_or(false);
+                }
+
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+
+            Ok(())
+        })
+        .on_window_event(|win, event| {
+            let app = win.app_handle();
+            match event {
+                WindowEvent::Focused(focused) => {
+                    if let Some(mgr) = app.try_state::<WindowManager>() {
+                        if let Ok(mut state) = mgr.state.lock() {
+                            state.focused = *focused;
+                        }
+                        window::emit_window_state(app);
+                    }
+                }
+                WindowEvent::Resized(_) => {
+                    if let (Some(mgr), Some(web_win)) =
+                        (app.try_state::<WindowManager>(), app.get_webview_window("main"))
+                    {
+                        let is_mini = mgr.state.lock().map(|s| s.mini).unwrap_or(false);
+                        let minimized = web_win.is_minimized().unwrap_or(false);
+                        let maximized = web_win.is_maximized().unwrap_or(false);
+                        if let Ok(mut state) = mgr.state.lock() {
+                            state.visible = !minimized;
+                            state.maximized = maximized;
+                        }
+                        window::emit_window_state(app);
+                        if !is_mini && !minimized {
+                            if let (Some(db), Some(bounds)) =
+                                (app.try_state::<Database>(), window::capture_window_bounds(&web_win))
+                            {
+                                let _ = db.save_window_state(&bounds);
+                            }
+                        }
+                    }
+                }
+                WindowEvent::Moved(_) => {
+                    if let (Some(mgr), Some(web_win)) =
+                        (app.try_state::<WindowManager>(), app.get_webview_window("main"))
+                    {
+                        let is_mini = mgr.state.lock().map(|s| s.mini).unwrap_or(false);
+                        let minimized = web_win.is_minimized().unwrap_or(false);
+                        if !is_mini && !minimized {
+                            if let (Some(db), Some(bounds)) =
+                                (app.try_state::<Database>(), window::capture_window_bounds(&web_win))
+                            {
+                                let _ = db.save_window_state(&bounds);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_get_info,
+            commands::settings_get,
+            commands::settings_update,
+            commands::window_set_mini_mode,
+            commands::window_get_state,
+            commands::playlists_list,
+            commands::playlist_get,
+            commands::playlist_create,
+            commands::playlist_rename,
+            commands::playlist_delete,
+            commands::playlist_add_track,
+            commands::playlist_remove_track,
+            commands::playlist_reorder_track,
+            commands::library_liked_ids,
+            commands::library_liked,
+            commands::library_toggle_like,
+            commands::library_history,
+            commands::library_record_play,
+            commands::library_clear_history,
+            commands::library_search,
+            commands::ytm_account_status,
+            commands::ytm_account_disconnect,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Neiro application");
+}
