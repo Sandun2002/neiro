@@ -239,6 +239,18 @@
                   })}
                 class="neiro-range w-full"
               />
+              <div class="flex items-center justify-between mt-2">
+                <span class="text-[11px] text-[var(--fg-2)]">Tape-style pitch shift</span>
+                <button
+                  type="button"
+                  onclick={() => void playerStore.updateEffects({ pitch: fx.pitch === 0 ? 1 : 0 })}
+                  class="px-2 py-0.5 rounded-full text-[10px] font-medium transition {fx.pitch !== 0
+                    ? 'bg-[var(--glow)] text-[var(--accent)] border border-[var(--accent)]/40'
+                    : 'bg-white/[0.06] text-[var(--fg-2)]'}"
+                >
+                  {fx.pitch !== 0 ? "Linked" : "Preserved"}
+                </button>
+              </div>
             </div>
 
             <div>

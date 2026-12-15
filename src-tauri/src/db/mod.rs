@@ -11,7 +11,8 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     AlbumRef, AppSettings, ArtistRef, AudioEffects, DownloadItem, HistoryEntry,
     LibrarySearchResult, LocalFolder, LocalTrackRecord, LoudnessRecord, LyricLine, LyricsResult,
-    PlaylistDetail, PlaylistSummary, Track, WindowBounds, YtmAccountStatus, YtmCookie,
+    PlaylistDetail, PlaylistSummary, QueueSnapshot, Track, WindowBounds, YtmAccountStatus,
+    YtmCookie,
 };
 
 const MIGRATION_1: &str = r#"
@@ -1434,6 +1435,34 @@ impl Database {
         )?;
         Ok(())
     }
+
+    pub fn get_queue_state(&self) -> AppResult<Option<QueueSnapshot>> {
+        let conn = self.lock()?;
+        let json: Option<String> = conn
+            .query_row("SELECT json FROM queue_state WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        match json {
+            Some(raw) => Ok(serde_json::from_str::<QueueSnapshot>(&raw).ok()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn save_queue_state(&self, snapshot: &QueueSnapshot) -> AppResult<()> {
+        let conn = self.lock()?;
+        let json = serde_json::to_string(snapshot)?;
+        conn.execute(
+            "INSERT INTO queue_state (id, position, json, updated_at)
+             VALUES (1, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                position = excluded.position,
+                json = excluded.json,
+                updated_at = excluded.updated_at",
+            params![snapshot.queue_index, json, Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1766,5 +1795,31 @@ mod tests {
         .unwrap();
         let lufs = db.get_loudness("dl-vid-1").unwrap().unwrap();
         assert!((lufs.lufs - (-12.4)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn queue_state_save_and_restore_round_trip() {
+        let db = Database::open_in_memory().expect("open db");
+        assert!(db.get_queue_state().unwrap().is_none());
+
+        let snapshot = QueueSnapshot {
+            queue: vec![
+                sample_track("q-1", "First", "Kairo"),
+                sample_track("q-2", "Second", "Aether"),
+            ],
+            queue_index: 1,
+            position_secs: 42.5,
+            shuffle: true,
+            repeat: "all".into(),
+        };
+        db.save_queue_state(&snapshot).unwrap();
+
+        let restored = db.get_queue_state().unwrap().expect("queue snapshot");
+        assert_eq!(restored.queue.len(), 2);
+        assert_eq!(restored.queue[1].id, "q-2");
+        assert_eq!(restored.queue_index, 1);
+        assert!((restored.position_secs - 42.5).abs() < 1e-6);
+        assert!(restored.shuffle);
+        assert_eq!(restored.repeat, "all");
     }
 }

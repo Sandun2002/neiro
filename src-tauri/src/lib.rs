@@ -236,6 +236,8 @@ pub fn run() {
             commands::loudness_get,
             commands::loudness_save,
             commands::presence_update,
+            commands::queue_get,
+            commands::queue_save,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Neiro application");

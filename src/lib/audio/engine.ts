@@ -332,6 +332,7 @@ export class AudioEngine {
     this.lastEffects = effects;
     const speed = effects.enabled ? Math.min(2, Math.max(0.5, effects.speed)) : 1;
     this.audio.playbackRate = speed;
+    this.audio.preservesPitch = !effects.enabled || effects.pitch === 0;
 
     if (!this.ctx) return;
     const desired = !this.isEffectsNeutral(effects);

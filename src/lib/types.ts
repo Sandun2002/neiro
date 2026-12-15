@@ -76,7 +76,6 @@ export type PerformanceMode = "low" | "balanced" | "high";
 export interface AppSettings {
   volume: number;
   muted: boolean;
-  crossfadeMs: number;
   normalizeVolume: boolean;
   autoplayRadio: boolean;
   themeArchetype: string;
@@ -87,7 +86,6 @@ export interface AppSettings {
   performance: PerformanceMode;
   uiScale: number;
   closeToTray: boolean;
-  globalShortcuts: boolean;
   discordRpc: boolean;
   ytmStreamWithAccount: boolean;
   ytmAudioQuality: YtmAudioQuality;
@@ -100,6 +98,41 @@ export interface AppSettings {
   effects: AudioEffects;
   onboarded: boolean;
 }
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  volume: 0.85,
+  muted: false,
+  normalizeVolume: true,
+  autoplayRadio: true,
+  themeArchetype: "nocturne",
+  accentHue: null,
+  surfaceOpacity: 0.78,
+  mica: true,
+  reduceMotion: false,
+  performance: "balanced",
+  uiScale: 1.0,
+  closeToTray: false,
+  discordRpc: false,
+  ytmStreamWithAccount: true,
+  ytmAudioQuality: "best_premium",
+  ytmSyncLikes: true,
+  ytmReportPlays: true,
+  prepareUpcoming: true,
+  audioCacheMaxMb: 2048,
+  downloadDir: null,
+  downloadFormat: "original",
+  effects: {
+    eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    preset: "flat",
+    bass: 0,
+    reverb: 0,
+    speed: 1,
+    pitch: 0,
+    spatial8d: 0,
+    enabled: true,
+  },
+  onboarded: true,
+};
 
 export interface WindowRuntimeState {
   focused: boolean;
@@ -272,6 +305,14 @@ export interface PresencePayload {
   isPlaying: boolean;
   elapsedSecs: number | null;
   durationSecs: number | null;
+}
+
+export interface QueueSnapshot {
+  queue: Track[];
+  queueIndex: number;
+  positionSecs: number;
+  shuffle: boolean;
+  repeat: "off" | "all" | "one" | string;
 }
 
 export type NavRoute =

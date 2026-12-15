@@ -1,31 +1,33 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type {
-  AlbumDetail,
-  AppInfo,
-  AppSettings,
-  ArtistDetail,
-  AudioCacheStats,
-  DownloadItem,
-  HistoryEntry,
-  HomeShelf,
-  LibrarySearchResult,
-  LocalFolder,
-  LoudnessRecord,
-  LyricsResult,
-  PlaylistDetail,
-  PlaylistPage,
-  PlaylistSummary,
-  PresencePayload,
-  RemotePlaylistDetail,
-  RemotePlaylistSummary,
-  ScanSummary,
-  SearchResults,
-  StreamMeta,
-  Track,
-  WindowRuntimeState,
-  YtmAccountStatus,
+import {
+  DEFAULT_SETTINGS,
+  type AlbumDetail,
+  type AppInfo,
+  type AppSettings,
+  type ArtistDetail,
+  type AudioCacheStats,
+  type DownloadItem,
+  type HistoryEntry,
+  type HomeShelf,
+  type LibrarySearchResult,
+  type LocalFolder,
+  type LoudnessRecord,
+  type LyricsResult,
+  type PlaylistDetail,
+  type PlaylistPage,
+  type PlaylistSummary,
+  type PresencePayload,
+  type QueueSnapshot,
+  type RemotePlaylistDetail,
+  type RemotePlaylistSummary,
+  type ScanSummary,
+  type SearchResults,
+  type StreamMeta,
+  type Track,
+  type WindowRuntimeState,
+  type YtmAccountStatus,
 } from "$lib/types";
 
 declare global {
@@ -37,43 +39,6 @@ declare global {
 export function isTauri(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
-
-const DEFAULT_SETTINGS: AppSettings = {
-  volume: 0.85,
-  muted: false,
-  crossfadeMs: 0,
-  normalizeVolume: true,
-  autoplayRadio: true,
-  themeArchetype: "nocturne",
-  accentHue: null,
-  surfaceOpacity: 0.78,
-  mica: true,
-  reduceMotion: false,
-  performance: "balanced",
-  uiScale: 1.0,
-  closeToTray: false,
-  globalShortcuts: true,
-  discordRpc: false,
-  ytmStreamWithAccount: true,
-  ytmAudioQuality: "best_premium",
-  ytmSyncLikes: true,
-  ytmReportPlays: true,
-  prepareUpcoming: true,
-  audioCacheMaxMb: 2048,
-  downloadDir: null,
-  downloadFormat: "original",
-  effects: {
-    eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    preset: "flat",
-    bass: 0,
-    reverb: 0,
-    speed: 1,
-    pitch: 0,
-    spatial8d: 0,
-    enabled: true,
-  },
-  onboarded: true,
-};
 
 let browserPreviewSettings: AppSettings = structuredClone(DEFAULT_SETTINGS);
 let browserPreviewPlaylists: PlaylistDetail[] = [];
@@ -225,6 +190,10 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
     case "cache_get_stats":
     case "cache_clear":
       return { totalBytes: 0, trackCount: 0 } as T;
+    case "queue_get":
+      return null as T;
+    case "queue_save":
+      return undefined as T;
     default:
       return undefined as T;
   }
@@ -317,6 +286,9 @@ export const api = {
 
   updatePresence: (payload: PresencePayload | null) =>
     call<void>("presence_update", { payload }),
+
+  getQueueState: () => call<QueueSnapshot | null>("queue_get"),
+  saveQueueState: (snapshot: QueueSnapshot) => call<void>("queue_save", { snapshot }),
 };
 
 export async function listenLocalLibrary(

@@ -129,7 +129,6 @@ fn default_audio_cache_max_mb() -> u32 {
 pub struct AppSettings {
     pub volume: f32,
     pub muted: bool,
-    pub crossfade_ms: i64,
     pub normalize_volume: bool,
     pub autoplay_radio: bool,
     pub theme_archetype: String,
@@ -140,7 +139,6 @@ pub struct AppSettings {
     pub performance: String,
     pub ui_scale: f32,
     pub close_to_tray: bool,
-    pub global_shortcuts: bool,
     pub discord_rpc: bool,
     pub ytm_stream_with_account: bool,
     pub ytm_audio_quality: String,
@@ -160,7 +158,6 @@ impl Default for AppSettings {
         Self {
             volume: 0.85,
             muted: false,
-            crossfade_ms: 0,
             normalize_volume: true,
             autoplay_radio: true,
             theme_archetype: "nocturne".to_string(),
@@ -171,7 +168,6 @@ impl Default for AppSettings {
             performance: "balanced".to_string(),
             ui_scale: 1.0,
             close_to_tray: false,
-            global_shortcuts: true,
             discord_rpc: false,
             ytm_stream_with_account: true,
             ytm_audio_quality: "best_premium".to_string(),
@@ -477,4 +473,14 @@ pub struct PresencePayload {
     pub is_playing: bool,
     pub elapsed_secs: Option<i64>,
     pub duration_secs: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSnapshot {
+    pub queue: Vec<Track>,
+    pub queue_index: i64,
+    pub position_secs: f64,
+    pub shuffle: bool,
+    pub repeat: String,
 }

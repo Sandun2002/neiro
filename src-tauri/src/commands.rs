@@ -12,8 +12,9 @@ use crate::media_protocol::AudioBufferCache;
 use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
     HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
-    PlaylistPage, PlaylistSummary, PresencePayload, RemotePlaylistDetail, RemotePlaylistSummary,
-    ScanSummary, SearchResults, StreamMeta, Track, WindowRuntimeState, YtmAccountStatus,
+    PlaylistPage, PlaylistSummary, PresencePayload, QueueSnapshot, RemotePlaylistDetail,
+    RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta, Track, WindowRuntimeState,
+    YtmAccountStatus,
 };
 use crate::presence::PresenceManager;
 use crate::window::{self, WindowManager};
@@ -611,4 +612,14 @@ pub async fn presence_update(
     })
     .await;
     Ok(())
+}
+
+#[tauri::command]
+pub fn queue_get(db: State<'_, Database>) -> AppResult<Option<QueueSnapshot>> {
+    db.get_queue_state()
+}
+
+#[tauri::command]
+pub fn queue_save(db: State<'_, Database>, snapshot: QueueSnapshot) -> AppResult<()> {
+    db.save_queue_state(&snapshot)
 }

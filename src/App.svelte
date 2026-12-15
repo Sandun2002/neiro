@@ -76,6 +76,7 @@
         unlistenDownloads = stopDlListener;
         unlistenCommands = stopCmdListener;
         playerStore.syncWithSettings();
+        void playerStore.restoreQueue();
       })
       .finally(() => {
         dismissSplash();
@@ -110,9 +111,15 @@
       }
     };
 
+    const onBeforeUnload = () => {
+      playerStore.saveQueueNow();
+    };
+
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("beforeunload", onBeforeUnload);
       unlisten?.();
       unlistenLocal?.();
       unlistenDownloads?.();

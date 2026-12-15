@@ -45,6 +45,9 @@ class PlayerStore {
   private trackCpn = "";
   private reportedStart = false;
   private reportedWatchtime = false;
+  private queueSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastQueueSaveAt = 0;
+  private queueRestored = false;
 
   constructor() {
     this.engine.onTimeUpdate = ({ currentTime, duration }) => {
@@ -53,11 +56,17 @@ class PlayerStore {
       this.syncMediaPositionState();
       this.sampleLoudnessTick();
       this.reportYtmProgressTick();
+      if (this.isPlaying && this.queue.length > 0 && Date.now() - this.lastQueueSaveAt >= 10_000) {
+        this.saveQueueNow();
+      }
     };
     this.engine.onStateChange = (playing) => {
       this.isPlaying = playing;
       this.syncMediaSessionPlayback();
       this.syncPresence();
+      if (!playing && this.queueRestored && this.queue.length > 0) {
+        this.saveQueueNow();
+      }
     };
     this.engine.onBuffering = (buffering) => {
       this.isBuffering = buffering;
@@ -345,6 +354,8 @@ class PlayerStore {
     this.syncWithSettings();
     this.syncMediaSessionMetadata();
     this.syncPresence();
+    this.queueRestored = true;
+    this.scheduleQueueSave();
 
     void api.getLoudness(track.id).then((rec) => {
       if (rec && this.currentTrack?.id === track.id) {
@@ -404,6 +415,7 @@ class PlayerStore {
       if (additions.length > 0) {
         this.queue = [...this.queue, ...additions];
         this.warmUpcomingTrack();
+        this.scheduleQueueSave();
       }
     } catch {
       // Radio auto-fill is best-effort
@@ -506,6 +518,7 @@ class PlayerStore {
     this.engine.seek(seconds);
     this.syncMediaPositionState();
     this.syncPresence();
+    this.scheduleQueueSave();
   }
 
   async setVolume(volume: number): Promise<void> {
@@ -556,10 +569,67 @@ class PlayerStore {
     }
 
     this.warmUpcomingTrack();
+    this.scheduleQueueSave();
   }
 
   cycleRepeat(): void {
     this.repeat = this.repeat === "off" ? "all" : this.repeat === "all" ? "one" : "off";
+    this.scheduleQueueSave();
+  }
+
+  async restoreQueue(): Promise<void> {
+    try {
+      const snap = await api.getQueueState();
+      this.queueRestored = true;
+      if (!snap || snap.queue.length === 0 || this.currentTrack !== null) {
+        return;
+      }
+      const idx = Math.max(0, Math.min(snap.queueIndex, snap.queue.length - 1));
+      const track = snap.queue[idx];
+      this.queue = snap.queue;
+      this.originalQueue = [...snap.queue];
+      this.queueIndex = idx;
+      this.shuffle = Boolean(snap.shuffle);
+      this.repeat = snap.repeat === "all" || snap.repeat === "one" ? snap.repeat : "off";
+      this.currentTrack = track;
+      this.currentTime = Math.max(0, snap.positionSecs || 0);
+      this.duration = (track.durationMs ?? 0) / 1000;
+      this.syncWithSettings();
+      this.syncMediaSessionMetadata();
+      this.syncMediaSessionPlayback();
+      this.syncMediaPositionState();
+    } catch {
+      this.queueRestored = true;
+    }
+  }
+
+  private scheduleQueueSave(): void {
+    if (!this.queueRestored || this.queue.length === 0) return;
+    if (this.queueSaveTimer !== null) {
+      clearTimeout(this.queueSaveTimer);
+    }
+    this.queueSaveTimer = setTimeout(() => {
+      this.queueSaveTimer = null;
+      this.saveQueueNow();
+    }, 1500);
+  }
+
+  saveQueueNow(): void {
+    if (!this.queueRestored || this.queue.length === 0) return;
+    if (this.queueSaveTimer !== null) {
+      clearTimeout(this.queueSaveTimer);
+      this.queueSaveTimer = null;
+    }
+    this.lastQueueSaveAt = Date.now();
+    void api
+      .saveQueueState({
+        queue: this.queue,
+        queueIndex: this.queueIndex,
+        positionSecs: this.currentTime,
+        shuffle: this.shuffle,
+        repeat: this.repeat,
+      })
+      .catch(() => {});
   }
 
   async updateEffects(patch: Partial<AudioEffects>): Promise<void> {

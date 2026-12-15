@@ -1,12 +1,13 @@
 import { api, listenWindowState, listenYtmAccount } from "$lib/ipc";
 import { applyThemeToDocument } from "$lib/theme/archetypes";
-import type {
-  AppInfo,
-  AppSettings,
-  NavRoute,
-  RightDrawerTab,
-  WindowRuntimeState,
-  YtmAccountStatus,
+import {
+  DEFAULT_SETTINGS,
+  type AppInfo,
+  type AppSettings,
+  type NavRoute,
+  type RightDrawerTab,
+  type WindowRuntimeState,
+  type YtmAccountStatus,
 } from "$lib/types";
 
 export interface ToastItem {
@@ -15,47 +16,10 @@ export interface ToastItem {
   tone: "info" | "success" | "warning";
 }
 
-const DEFAULT_SETTINGS: AppSettings = {
-  volume: 0.85,
-  muted: false,
-  crossfadeMs: 0,
-  normalizeVolume: true,
-  autoplayRadio: true,
-  themeArchetype: "nocturne",
-  accentHue: null,
-  surfaceOpacity: 0.78,
-  mica: true,
-  reduceMotion: false,
-  performance: "balanced",
-  uiScale: 1.0,
-  closeToTray: false,
-  globalShortcuts: true,
-  discordRpc: false,
-  ytmStreamWithAccount: true,
-  ytmAudioQuality: "best_premium",
-  ytmSyncLikes: true,
-  ytmReportPlays: true,
-  prepareUpcoming: true,
-  audioCacheMaxMb: 2048,
-  downloadDir: null,
-  downloadFormat: "original",
-  effects: {
-    eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    preset: "flat",
-    bass: 0,
-    reverb: 0,
-    speed: 1,
-    pitch: 0,
-    spatial8d: 0,
-    enabled: true,
-  },
-  onboarded: true,
-};
-
 class AppStore {
   ready = $state(false);
   appInfo = $state<AppInfo | null>(null);
-  settings = $state<AppSettings>(DEFAULT_SETTINGS);
+  settings = $state<AppSettings>(structuredClone(DEFAULT_SETTINGS));
   windowState = $state<WindowRuntimeState>({
     focused: true,
     visible: true,
