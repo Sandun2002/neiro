@@ -24,7 +24,27 @@
     onRemove?: () => void;
   } = $props();
 
-  let menuOpen = $state(false);
+  const instanceUid = crypto.randomUUID();
+  const menuKey = $derived(`${track.id}-${index}-${instanceUid}`);
+  const menuOpen = $derived(appStore.openTrackMenuKey === menuKey);
+
+  $effect(() => {
+    if (!menuOpen) return;
+    const close = () => {
+      appStore.openTrackMenuKey = null;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        appStore.openTrackMenuKey = null;
+      }
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  });
 
   const isCurrent = $derived(playerStore.currentTrack?.id === track.id);
   const isLoading = $derived(playerStore.loadingTrackId === track.id);
@@ -41,7 +61,7 @@
   }
 
   async function addToPlaylist(playlistId: string, playlistName: string) {
-    menuOpen = false;
+    appStore.openTrackMenuKey = null;
     try {
       await api.addTrackToPlaylist(playlistId, track);
       await libraryStore.refreshOverview();
@@ -189,23 +209,37 @@
     <div class="relative">
       <button
         type="button"
-        onclick={() => (menuOpen = !menuOpen)}
-        class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06] transition"
-        title="Add to playlist"
-        aria-label="Add to playlist"
+        onclick={(e) => {
+          e.stopPropagation();
+          appStore.openTrackMenuKey = menuOpen ? null : menuKey;
+        }}
+        class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] {menuOpen
+          ? 'opacity-100 text-[var(--fg-0)] bg-white/[0.06]'
+          : 'opacity-0 group-hover:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06]'} transition"
+        title="Queue & Playlist Options"
+        aria-label="Queue and playlist options"
+        aria-expanded={menuOpen}
       >
         <Icon name="plus" size={14} />
       </button>
 
       {#if menuOpen}
-        <div class="absolute right-0 top-8 z-50 w-48 rounded-xl bg-[var(--bg-1)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
+        <div
+          role="menu"
+          tabindex="-1"
+          onclick={(e) => e.stopPropagation()}
+          onkeydown={(e) => {
+            if (e.key === "Escape") appStore.openTrackMenuKey = null;
+          }}
+          class="absolute right-0 top-8 z-50 w-48 rounded-xl bg-[var(--bg-1)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5"
+        >
           <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
             Queue
           </div>
           <button
             type="button"
             onclick={() => {
-              menuOpen = false;
+              appStore.openTrackMenuKey = null;
               playerStore.playNext(track);
             }}
             class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06]"
@@ -215,7 +249,7 @@
           <button
             type="button"
             onclick={() => {
-              menuOpen = false;
+              appStore.openTrackMenuKey = null;
               playerStore.addToQueue(track);
             }}
             class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06]"
@@ -226,28 +260,25 @@
           <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
             Add to playlist
           </div>
-          {#if libraryStore.playlists.length === 0}
+          {#each libraryStore.playlists as pl (pl.id)}
             <button
               type="button"
-              onclick={() => {
-                menuOpen = false;
-                appStore.createPlaylistOpen = true;
-              }}
-              class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--accent)] hover:bg-white/[0.06]"
+              onclick={() => void addToPlaylist(pl.id, pl.name)}
+              class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06] truncate"
             >
-              + New Playlist
+              {pl.name}
             </button>
-          {:else}
-            {#each libraryStore.playlists as pl (pl.id)}
-              <button
-                type="button"
-                onclick={() => void addToPlaylist(pl.id, pl.name)}
-                class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06] truncate"
-              >
-                {pl.name}
-              </button>
-            {/each}
-          {/if}
+          {/each}
+          <button
+            type="button"
+            onclick={() => {
+              appStore.openTrackMenuKey = null;
+              appStore.createPlaylistOpen = true;
+            }}
+            class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--accent)] hover:bg-white/[0.06]"
+          >
+            + New Playlist
+          </button>
         </div>
       {/if}
     </div>

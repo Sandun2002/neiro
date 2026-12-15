@@ -45,6 +45,7 @@ class AppStore {
   commandPaletteOpen = $state(false);
   createPlaylistOpen = $state(false);
   rightDrawer = $state<RightDrawerTab | null>(null);
+  openTrackMenuKey = $state<string | null>(null);
   toasts = $state<ToastItem[]>([]);
 
   private settingsSaveTimer: ReturnType<typeof setTimeout> | null = null;
