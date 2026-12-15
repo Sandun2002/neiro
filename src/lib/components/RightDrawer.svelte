@@ -8,6 +8,10 @@
 
   const fx = $derived(appStore.settings.effects);
   const tab = $derived(appStore.rightDrawer);
+  let showHistory = $state(false);
+  const upcomingCount = $derived(
+    Math.max(0, playerStore.queue.length - Math.max(0, playerStore.queueIndex + 1))
+  );
 
   function formatHz(hz: number): string {
     return hz >= 1000 ? `${hz / 1000}k` : String(hz);
@@ -65,6 +69,40 @@
     <div class="flex-1 overflow-y-auto scroll-quiet p-4">
       {#if tab === "queue"}
         <div class="space-y-4">
+          {#if playerStore.queueIndex > 0}
+            <div>
+              <button
+                type="button"
+                onclick={() => (showHistory = !showHistory)}
+                class="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)] hover:text-[var(--fg-0)] transition mb-1.5"
+              >
+                <span>Previously Played ({playerStore.queueIndex})</span>
+                <span>{showHistory ? "Hide" : "Show"}</span>
+              </button>
+              {#if showHistory}
+                <div class="space-y-1 mb-2">
+                  {#each playerStore.queue as qTrack, idx (`hist-${qTrack.id}-${idx}`)}
+                    {#if idx < playerStore.queueIndex}
+                      <button
+                        type="button"
+                        onclick={() => void playerStore.playTrack(qTrack, undefined, 0, idx)}
+                        class="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-white/[0.05] text-left opacity-75 hover:opacity-100 transition"
+                      >
+                        <div class="min-w-0">
+                          <div class="text-xs font-medium text-[var(--fg-0)] truncate">{qTrack.title}</div>
+                          <div class="text-[11px] text-[var(--fg-2)] truncate">{formatArtists(qTrack.artists)}</div>
+                        </div>
+                        <span class="font-mono-num text-[11px] text-[var(--fg-2)] shrink-0">
+                          {formatDurationMs(qTrack.durationMs)}
+                        </span>
+                      </button>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
+
           {#if playerStore.currentTrack}
             <div>
               <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)] mb-2">
@@ -91,15 +129,26 @@
           {/if}
 
           <div>
-            <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center justify-between gap-2 mb-2">
               <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
-                Up Next ({Math.max(0, playerStore.queue.length - Math.max(0, playerStore.queueIndex + 1))})
+                Up Next ({upcomingCount})
               </span>
-              {#if playerStore.shuffle}
-                <span class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--glow)] text-[var(--accent)]">
-                  Shuffled
-                </span>
-              {/if}
+              <div class="flex items-center gap-1.5">
+                {#if playerStore.shuffle}
+                  <span class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--glow)] text-[var(--accent)]">
+                    Shuffled
+                  </span>
+                {/if}
+                {#if upcomingCount > 0}
+                  <button
+                    type="button"
+                    onclick={() => playerStore.clearUpcomingQueue()}
+                    class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/[0.05] hover:bg-white/[0.1] text-[var(--fg-2)] hover:text-[var(--fg-0)] transition"
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
             </div>
             {#if playerStore.queue.length === 0}
               <div class="rounded-2xl border border-dashed border-[var(--border-subtle)] p-6 text-center">
@@ -111,21 +160,61 @@
               </div>
             {:else}
               <div class="space-y-1">
-                {#each playerStore.queue as qTrack, idx}
+                {#each playerStore.queue as qTrack, idx (`up-${qTrack.id}-${idx}`)}
                   {#if idx > playerStore.queueIndex}
-                    <button
-                      type="button"
-                      onclick={() => void playerStore.playTrack(qTrack)}
-                      class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl hover:bg-white/[0.05] text-left transition"
-                    >
-                      <div class="min-w-0">
+                    <div class="group flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl hover:bg-white/[0.05] transition">
+                      <button
+                        type="button"
+                        onclick={() => void playerStore.playTrack(qTrack, undefined, 0, idx)}
+                        class="min-w-0 flex-1 text-left"
+                      >
                         <div class="text-xs font-medium text-[var(--fg-0)] truncate">{qTrack.title}</div>
                         <div class="text-[11px] text-[var(--fg-2)] truncate">{formatArtists(qTrack.artists)}</div>
+                      </button>
+                      <div class="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx <= playerStore.queueIndex + 1}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            playerStore.moveQueueItem(idx, idx - 1);
+                          }}
+                          class="size-6 grid place-items-center rounded text-[11px] text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:bg-white/[0.08] disabled:opacity-30"
+                          title="Move up"
+                          aria-label="Move up"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx >= playerStore.queue.length - 1}
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            playerStore.moveQueueItem(idx, idx + 1);
+                          }}
+                          class="size-6 grid place-items-center rounded text-[11px] text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:bg-white/[0.08] disabled:opacity-30"
+                          title="Move down"
+                          aria-label="Move down"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            playerStore.removeFromQueue(idx);
+                          }}
+                          class="size-6 grid place-items-center rounded text-[var(--fg-2)] hover:text-rose-400 hover:bg-white/[0.08]"
+                          title="Remove from queue"
+                          aria-label="Remove from queue"
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
                       </div>
-                      <span class="font-mono-num text-[11px] text-[var(--fg-2)] shrink-0">
+                      <span class="font-mono-num text-[11px] text-[var(--fg-2)] shrink-0 group-hover:hidden">
                         {formatDurationMs(qTrack.durationMs)}
                       </span>
-                    </button>
+                    </div>
                   {/if}
                 {/each}
               </div>

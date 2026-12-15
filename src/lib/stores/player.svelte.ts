@@ -664,6 +664,103 @@ class PlayerStore {
     this.scheduleQueueSave();
   }
 
+  playNext(track: Track): void {
+    if (this.queue.length === 0) {
+      void this.playTrack(track);
+      return;
+    }
+    const insertAt = Math.max(0, this.queueIndex + 1);
+    const nextQueue = [...this.queue];
+    nextQueue.splice(insertAt, 0, track);
+    this.queue = nextQueue;
+
+    if (this.originalQueue.length > 0) {
+      const origCurrentIdx = this.currentTrack
+        ? this.originalQueue.findIndex((t) => t.id === this.currentTrack?.id)
+        : -1;
+      const origInsertAt = origCurrentIdx >= 0 ? origCurrentIdx + 1 : this.originalQueue.length;
+      const nextOrig = [...this.originalQueue];
+      nextOrig.splice(origInsertAt, 0, track);
+      this.originalQueue = nextOrig;
+    }
+
+    this.warmUpcomingTrack();
+    this.scheduleQueueSave();
+    appStore.toast(`Playing "${track.title}" next`, "info");
+  }
+
+  addToQueue(track: Track): void {
+    if (this.queue.length === 0) {
+      void this.playTrack(track);
+      return;
+    }
+    this.queue = [...this.queue, track];
+    if (this.originalQueue.length > 0) {
+      this.originalQueue = [...this.originalQueue, track];
+    }
+    this.warmUpcomingTrack();
+    this.scheduleQueueSave();
+    appStore.toast(`Added "${track.title}" to queue`, "info");
+  }
+
+  removeFromQueue(index: number): void {
+    if (index < 0 || index >= this.queue.length || index === this.queueIndex) return;
+    const nextQueue = [...this.queue];
+    const [removed] = nextQueue.splice(index, 1);
+    this.queue = nextQueue;
+    if (index < this.queueIndex) {
+      this.queueIndex = Math.max(0, this.queueIndex - 1);
+    }
+    if (!this.shuffle && this.originalQueue.length === nextQueue.length + 1) {
+      this.originalQueue = [...nextQueue];
+    } else if (removed) {
+      const origIdx = this.originalQueue.findIndex((t) => t.id === removed.id);
+      if (origIdx >= 0) {
+        const nextOrig = [...this.originalQueue];
+        nextOrig.splice(origIdx, 1);
+        this.originalQueue = nextOrig;
+      }
+    }
+    this.warmUpcomingTrack();
+    this.scheduleQueueSave();
+  }
+
+  moveQueueItem(fromIndex: number, toIndex: number): void {
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= this.queue.length ||
+      toIndex >= this.queue.length ||
+      fromIndex === toIndex ||
+      fromIndex === this.queueIndex ||
+      toIndex === this.queueIndex
+    ) {
+      return;
+    }
+    const nextQueue = [...this.queue];
+    const [item] = nextQueue.splice(fromIndex, 1);
+    nextQueue.splice(toIndex, 0, item);
+    this.queue = nextQueue;
+    if (!this.shuffle) {
+      this.originalQueue = [...nextQueue];
+    }
+    this.warmUpcomingTrack();
+    this.scheduleQueueSave();
+  }
+
+  clearUpcomingQueue(): void {
+    if (this.queueIndex < 0 || this.queueIndex >= this.queue.length - 1) return;
+    const kept = this.queue.slice(0, this.queueIndex + 1);
+    this.queue = kept;
+    if (!this.shuffle) {
+      this.originalQueue = [...kept];
+    } else {
+      const keptIds = new Set(kept.map((t) => t.id));
+      this.originalQueue = this.originalQueue.filter((t) => keptIds.has(t.id));
+    }
+    this.scheduleQueueSave();
+  }
+
   async restoreQueue(): Promise<void> {
     try {
       const snap = await api.getQueueState();

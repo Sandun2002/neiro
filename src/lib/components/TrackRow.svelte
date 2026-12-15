@@ -196,6 +196,30 @@
       {#if menuOpen}
         <div class="absolute right-0 top-8 z-50 w-48 rounded-xl bg-[var(--bg-1)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
           <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+            Queue
+          </div>
+          <button
+            type="button"
+            onclick={() => {
+              menuOpen = false;
+              playerStore.playNext(track);
+            }}
+            class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06]"
+          >
+            Play Next
+          </button>
+          <button
+            type="button"
+            onclick={() => {
+              menuOpen = false;
+              playerStore.addToQueue(track);
+            }}
+            class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06]"
+          >
+            Add to Queue
+          </button>
+          <div class="my-1 border-t border-[var(--border-subtle)]"></div>
+          <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
             Add to playlist
           </div>
           {#if libraryStore.playlists.length === 0}
