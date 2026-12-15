@@ -53,7 +53,7 @@
     <span class="flex items-center gap-2 truncate">
       <Icon name="search" size={13} class="text-[var(--fg-2)] group-hover:text-[var(--accent)] transition" />
       <span class="truncate group-hover:text-[var(--fg-1)] transition">
-        Search songs, artists, commands...
+        Search YouTube Music, library, commands...
       </span>
     </span>
     <kbd class="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[var(--fg-1)] shrink-0">

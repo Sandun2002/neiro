@@ -16,9 +16,16 @@
     run: () => void;
   }
 
+  interface SelectableItem {
+    id: string;
+    run: () => void;
+  }
+
   let query = $state("");
   let localResults = $state<LibrarySearchResult>({ tracks: [], playlists: [] });
   let inputEl = $state<HTMLInputElement | null>(null);
+  let selectedIndex = $state(0);
+  let searchSeq = 0;
 
   const quickActions = $derived.by<ActionItem[]>(() => {
     const items: ActionItem[] = [
@@ -96,30 +103,80 @@
     return items;
   });
 
+  const trimmedQuery = $derived(query.trim());
+
   const filteredActions = $derived(
-    query.trim()
+    trimmedQuery
       ? quickActions.filter((a) =>
-          `${a.label} ${a.hint}`.toLowerCase().includes(query.trim().toLowerCase())
+          `${a.label} ${a.hint}`.toLowerCase().includes(trimmedQuery.toLowerCase())
         )
       : quickActions.slice(0, 8)
   );
+
+  const visibleTracks = $derived(localResults.tracks.slice(0, 5));
+
+  const selectableItems = $derived.by<SelectableItem[]>(() => {
+    const items: SelectableItem[] = [];
+    for (const pl of localResults.playlists) {
+      items.push({
+        id: `pl:${pl.id}`,
+        run: () => appStore.navigate({ kind: "playlist", id: pl.id }),
+      });
+    }
+    for (const trk of visibleTracks) {
+      items.push({
+        id: `trk:${trk.id}`,
+        run: () => void playerStore.playTrack(trk),
+      });
+    }
+    if (trimmedQuery) {
+      const searchText = trimmedQuery;
+      items.push({
+        id: `ytm:${searchText}`,
+        run: () => appStore.navigate({ kind: "search", query: searchText }),
+      });
+    }
+    for (const action of filteredActions) {
+      items.push({
+        id: `act:${action.id}`,
+        run: action.run,
+      });
+    }
+    return items;
+  });
+
+  const indexMap = $derived.by(() => {
+    const map = new Map<string, number>();
+    selectableItems.forEach((item, idx) => map.set(item.id, idx));
+    return map;
+  });
 
   $effect(() => {
     if (appStore.commandPaletteOpen) {
       query = "";
       localResults = { tracks: [], playlists: [] };
+      selectedIndex = 0;
       queueMicrotask(() => inputEl?.focus());
     }
   });
 
   $effect(() => {
-    const q = query.trim();
+    void trimmedQuery;
+    void selectableItems.length;
+    selectedIndex = 0;
+  });
+
+  $effect(() => {
+    const q = trimmedQuery;
     if (!appStore.commandPaletteOpen || !q) {
+      searchSeq += 1;
       localResults = { tracks: [], playlists: [] };
       return;
     }
+    const seq = ++searchSeq;
     const timer = setTimeout(() => {
       void api.searchLibrary(q).then((res) => {
+        if (seq !== searchSeq) return;
         localResults = res;
       });
     }, 120);
@@ -151,12 +208,30 @@
         <input
           bind:this={inputEl}
           bind:value={query}
-          placeholder="Jump to view, switch theme, or search library..."
+          placeholder="Search YouTube Music, library, or run a command..."
           class="flex-1 bg-transparent text-sm text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none"
           onkeydown={(e) => {
-            if (e.key === "Escape") close();
-            if (e.key === "Enter" && filteredActions[0]) {
-              runAndClose(filteredActions[0].run);
+            if (e.key === "Escape") {
+              e.preventDefault();
+              close();
+              return;
+            }
+            if (e.key === "ArrowDown" && selectableItems.length > 0) {
+              e.preventDefault();
+              selectedIndex = (selectedIndex + 1) % selectableItems.length;
+              return;
+            }
+            if (e.key === "ArrowUp" && selectableItems.length > 0) {
+              e.preventDefault();
+              selectedIndex = (selectedIndex - 1 + selectableItems.length) % selectableItems.length;
+              return;
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const target = selectableItems[selectedIndex];
+              if (target) {
+                runAndClose(target.run);
+              }
             }
           }}
         />
@@ -172,10 +247,16 @@
               Playlists
             </div>
             {#each localResults.playlists as pl}
+              {@const idx = indexMap.get(`pl:${pl.id}`) ?? -1}
               <button
                 type="button"
+                onmouseenter={() => {
+                  if (idx >= 0) selectedIndex = idx;
+                }}
                 onclick={() => runAndClose(() => appStore.navigate({ kind: "playlist", id: pl.id }))}
-                class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left hover:bg-white/[0.06] transition"
+                class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition {idx === selectedIndex
+                  ? 'bg-white/[0.1] ring-1 ring-[var(--accent)]/40'
+                  : 'hover:bg-white/[0.06]'}"
               >
                 <span class="text-sm text-[var(--fg-0)]">{pl.name}</span>
                 <span class="text-xs text-[var(--fg-2)]">{pl.trackCount} tracks</span>
@@ -184,21 +265,54 @@
           </div>
         {/if}
 
-        {#if localResults.tracks.length > 0}
+        {#if visibleTracks.length > 0}
           <div>
             <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
               Library Tracks
             </div>
-            {#each localResults.tracks.slice(0, 5) as trk}
+            {#each visibleTracks as trk}
+              {@const idx = indexMap.get(`trk:${trk.id}`) ?? -1}
               <button
                 type="button"
+                onmouseenter={() => {
+                  if (idx >= 0) selectedIndex = idx;
+                }}
                 onclick={() => runAndClose(() => void playerStore.playTrack(trk))}
-                class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left hover:bg-white/[0.06] transition"
+                class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition {idx === selectedIndex
+                  ? 'bg-white/[0.1] ring-1 ring-[var(--accent)]/40'
+                  : 'hover:bg-white/[0.06]'}"
               >
                 <span class="text-sm text-[var(--fg-0)] truncate">{trk.title}</span>
                 <span class="text-xs text-[var(--fg-2)] truncate ml-2">{formatArtists(trk.artists)}</span>
               </button>
             {/each}
+          </div>
+        {/if}
+
+        {#if trimmedQuery}
+          {@const idx = indexMap.get(`ytm:${trimmedQuery}`) ?? -1}
+          <div>
+            <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+              YouTube Music
+            </div>
+            <button
+              type="button"
+              onmouseenter={() => {
+                if (idx >= 0) selectedIndex = idx;
+              }}
+              onclick={() => runAndClose(() => appStore.navigate({ kind: "search", query: trimmedQuery }))}
+              class="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left transition {idx === selectedIndex
+                ? 'bg-white/[0.1] ring-1 ring-[var(--accent)]/40'
+                : 'hover:bg-white/[0.06]'}"
+            >
+              <span class="flex items-center gap-2.5 min-w-0">
+                <Icon name="search" size={15} class="text-[var(--accent)] shrink-0" />
+                <span class="text-sm text-[var(--fg-0)] truncate">
+                  Search YouTube Music for "{trimmedQuery}"
+                </span>
+              </span>
+              <span class="text-[11px] text-[var(--fg-2)] shrink-0">Enter</span>
+            </button>
           </div>
         {/if}
 
@@ -212,10 +326,16 @@
             </div>
           {:else}
             {#each filteredActions as action (action.id)}
+              {@const idx = indexMap.get(`act:${action.id}`) ?? -1}
               <button
                 type="button"
+                onmouseenter={() => {
+                  if (idx >= 0) selectedIndex = idx;
+                }}
                 onclick={() => runAndClose(action.run)}
-                class="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left hover:bg-white/[0.06] transition"
+                class="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-left transition {idx === selectedIndex
+                  ? 'bg-white/[0.1] ring-1 ring-[var(--accent)]/40'
+                  : 'hover:bg-white/[0.06]'}"
               >
                 <span class="flex items-center gap-2.5 min-w-0">
                   <Icon name={action.icon} size={15} class="text-[var(--fg-1)] shrink-0" />
