@@ -212,6 +212,37 @@ async fn execute_download(
     };
 
     let part_path = dir.join(format!("{}.{}.part", base_name, item.id));
+    let res = execute_download_inner(
+        app,
+        item,
+        dir,
+        &part_path,
+        &base_name,
+        &artist_name,
+        source_ext,
+        &info,
+        cancel_flag,
+    )
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(&part_path).await;
+    }
+    res
+}
+
+async fn execute_download_inner(
+    app: &AppHandle,
+    item: &mut DownloadItem,
+    dir: &Path,
+    part_path: &Path,
+    base_name: &str,
+    artist_name: &str,
+    source_ext: &str,
+    info: &crate::models::StreamInfo,
+    cancel_flag: &AtomicBool,
+) -> AppResult<PathBuf> {
+    let db = app.state::<Database>();
+    let ytm = app.state::<YtMusicService>();
     let mut req = ytm.client.http.get(&info.url);
     for (k, v) in &info.headers {
         if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
@@ -232,7 +263,7 @@ async fn execute_download(
     }
 
     let total_bytes = resp.content_length();
-    let mut file = tokio::fs::File::create(&part_path).await?;
+    let mut file = tokio::fs::File::create(part_path).await?;
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now();
     let mut last_pct = -0.1f64;
@@ -244,7 +275,6 @@ async fn execute_download(
     {
         if cancel_flag.load(Ordering::Relaxed) {
             drop(file);
-            let _ = tokio::fs::remove_file(&part_path).await;
             return Err(AppError::Internal("cancelled".into()));
         }
 
@@ -271,7 +301,7 @@ async fn execute_download(
         "m4a" => "m4a",
         _ => source_ext,
     };
-    let final_path = unique_dest_path(dir, &base_name, final_ext);
+    let final_path = unique_dest_path(dir, base_name, final_ext);
 
     if item.format == "mp3" || (item.format == "m4a" && source_ext != "m4a") {
         item.state = "converting".to_string();
@@ -281,20 +311,36 @@ async fn execute_download(
         let _ = app.emit("neiro:download-update", &*item);
 
         transcode_with_ffmpeg(
-            &part_path,
+            part_path,
             &final_path,
             &item.format,
             &item.track.title,
-            &artist_name,
+            artist_name,
             item.track.album.as_ref().map(|a| a.name.as_str()),
         )
         .await?;
-        let _ = tokio::fs::remove_file(&part_path).await;
+        let _ = tokio::fs::remove_file(part_path).await;
     } else {
-        tokio::fs::rename(&part_path, &final_path).await?;
+        tokio::fs::rename(part_path, &final_path).await?;
     }
 
     Ok(final_path)
+}
+
+pub fn cleanup_orphaned_parts(app: &AppHandle, download_dir: Option<&str>) {
+    let dir = download_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_download_dir(app));
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("part") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn unique_dest_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
@@ -320,6 +366,7 @@ async fn transcode_with_ffmpeg(
     album: Option<&str>,
 ) -> AppResult<()> {
     let mut cmd = Command::new("ffmpeg");
+    cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -338,11 +385,14 @@ async fn transcode_with_ffmpeg(
     }
     cmd.arg(output);
 
-    let out = cmd.output().await.map_err(|e| {
-        AppError::Internal(format!(
-            "failed to run ffmpeg (ensure ffmpeg is installed or use Original format): {e}"
-        ))
-    })?;
+    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
+        .await
+        .map_err(|_| AppError::Internal("ffmpeg conversion timed out after 120s".into()))?
+        .map_err(|e| {
+            AppError::Internal(format!(
+                "failed to run ffmpeg (ensure ffmpeg is installed or use Original format): {e}"
+            ))
+        })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let tail = stderr.lines().last().unwrap_or("ffmpeg conversion failed");

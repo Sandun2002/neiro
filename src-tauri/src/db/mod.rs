@@ -9,9 +9,9 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AlbumRef, AppSettings, ArtistRef, DownloadItem, HistoryEntry, LibrarySearchResult,
-    LocalFolder, LocalTrackRecord, LoudnessRecord, LyricLine, LyricsResult, PlaylistDetail,
-    PlaylistSummary, Track, WindowBounds, YtmAccountStatus, YtmCookie,
+    AlbumRef, AppSettings, ArtistRef, AudioEffects, DownloadItem, HistoryEntry,
+    LibrarySearchResult, LocalFolder, LocalTrackRecord, LoudnessRecord, LyricLine, LyricsResult,
+    PlaylistDetail, PlaylistSummary, Track, WindowBounds, YtmAccountStatus, YtmCookie,
 };
 
 const MIGRATION_1: &str = r#"
@@ -240,10 +240,12 @@ impl Database {
     }
 
     fn read_settings_from_conn(conn: &Connection) -> AppResult<AppSettings> {
-        let mut merged = serde_json::to_value(AppSettings::default())?;
-        let obj = merged
-            .as_object_mut()
+        let default_settings = AppSettings::default();
+        let default_val = serde_json::to_value(&default_settings)?;
+        let default_obj = default_val
+            .as_object()
             .ok_or_else(|| AppError::Internal("default settings not an object".into()))?;
+        let mut merged_obj = default_obj.clone();
 
         let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
         let rows = stmt.query_map([], |row| {
@@ -254,41 +256,91 @@ impl Database {
 
         for row in rows {
             let (k, v) = row?;
-            if let Ok(parsed) = serde_json::from_str::<Value>(&v) {
-                obj.insert(k, parsed);
+            let Ok(parsed) = serde_json::from_str::<Value>(&v) else {
+                continue;
+            };
+            if !default_obj.contains_key(&k) {
+                continue;
+            }
+            if k == "effects" {
+                if let (Some(default_fx), Some(src_fx)) =
+                    (default_obj.get("effects").and_then(|v| v.as_object()), parsed.as_object())
+                {
+                    let mut validated_fx = default_fx.clone();
+                    for (fk, fv) in src_fx {
+                        if !default_fx.contains_key(fk) {
+                            continue;
+                        }
+                        let mut probe_fx = default_fx.clone();
+                        probe_fx.insert(fk.clone(), fv.clone());
+                        if serde_json::from_value::<AudioEffects>(Value::Object(probe_fx)).is_ok() {
+                            validated_fx.insert(fk.clone(), fv.clone());
+                        }
+                    }
+                    merged_obj.insert(k, Value::Object(validated_fx));
+                    continue;
+                }
+            }
+            let mut probe = default_obj.clone();
+            probe.insert(k.clone(), parsed.clone());
+            if serde_json::from_value::<AppSettings>(Value::Object(probe)).is_ok() {
+                merged_obj.insert(k, parsed);
             }
         }
 
-        match serde_json::from_value::<AppSettings>(merged) {
-            Ok(settings) => Ok(settings),
-            Err(_) => Ok(AppSettings::default()),
-        }
+        Ok(serde_json::from_value::<AppSettings>(Value::Object(merged_obj))
+            .unwrap_or(default_settings))
     }
 
     pub fn update_settings(&self, patch: Map<String, Value>) -> AppResult<AppSettings> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "INSERT INTO settings (key, value) VALUES (?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        )?;
+        let default_val = serde_json::to_value(AppSettings::default())?;
+        let default_obj = default_val
+            .as_object()
+            .ok_or_else(|| AppError::Internal("default settings not an object".into()))?;
+        let default_fx = default_obj
+            .get("effects")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| AppError::Internal("default effects not an object".into()))?;
 
-        for (key, value) in patch {
-            if value.is_null() && key != "accentHue" && key != "downloadDir" {
-                continue;
-            }
-            if key == "effects" && value.is_object() {
-                let current = Self::read_settings_from_conn(&conn)?;
-                let mut current_fx = serde_json::to_value(current.effects)?;
-                if let (Some(dst), Some(src)) = (current_fx.as_object_mut(), value.as_object()) {
-                    for (fk, fv) in src {
-                        dst.insert(fk.clone(), fv.clone());
-                    }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO settings (key, value) VALUES (?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?;
+
+            for (key, value) in patch {
+                if !default_obj.contains_key(&key) {
+                    return Err(AppError::InvalidInput(format!(
+                        "unknown setting key: {key}"
+                    )));
                 }
-                stmt.execute(params![key, serde_json::to_string(&current_fx)?])?;
-            } else {
-                stmt.execute(params![key, serde_json::to_string(&value)?])?;
+                if value.is_null() && key != "accentHue" && key != "downloadDir" {
+                    continue;
+                }
+                if key == "effects" && value.is_object() {
+                    let current = Self::read_settings_from_conn(&tx)?;
+                    let mut current_fx = serde_json::to_value(current.effects)?;
+                    if let (Some(dst), Some(src)) =
+                        (current_fx.as_object_mut(), value.as_object())
+                    {
+                        for (fk, fv) in src {
+                            if !default_fx.contains_key(fk) {
+                                return Err(AppError::InvalidInput(format!(
+                                    "unknown effects key: {fk}"
+                                )));
+                            }
+                            dst.insert(fk.clone(), fv.clone());
+                        }
+                    }
+                    stmt.execute(params![key, serde_json::to_string(&current_fx)?])?;
+                } else {
+                    stmt.execute(params![key, serde_json::to_string(&value)?])?;
+                }
             }
         }
+        tx.commit()?;
 
         Self::read_settings_from_conn(&conn)
     }
@@ -1093,13 +1145,20 @@ impl Database {
         .map_err(AppError::from)
     }
 
-    pub fn remove_local_folder(&self, path: &str) -> AppResult<usize> {
+    pub fn remove_local_folder(&self, path: &str) -> AppResult<(usize, Vec<String>)> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
+        let covers: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT cover FROM local_tracks WHERE folder = ? AND cover IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![path], |r| r.get::<_, String>(0))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
         let removed_tracks = tx.execute("DELETE FROM local_tracks WHERE folder = ?", params![path])?;
         tx.execute("DELETE FROM local_folders WHERE path = ?", params![path])?;
         tx.commit()?;
-        Ok(removed_tracks)
+        Ok((removed_tracks, covers))
     }
 
     pub fn list_local_tracks(&self) -> AppResult<Vec<Track>> {
@@ -1198,18 +1257,29 @@ impl Database {
         Ok(())
     }
 
-    pub fn delete_local_tracks_by_paths(&self, paths: &[String]) -> AppResult<usize> {
+    pub fn delete_local_tracks_by_paths(&self, paths: &[String]) -> AppResult<(usize, Vec<String>)> {
         if paths.is_empty() {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
         let mut count = 0usize;
+        let mut covers = Vec::new();
         for p in paths {
+            if let Some(cover) = tx
+                .query_row(
+                    "SELECT cover FROM local_tracks WHERE path = ? AND cover IS NOT NULL",
+                    params![p],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                covers.push(cover);
+            }
             count += tx.execute("DELETE FROM local_tracks WHERE path = ?", params![p])?;
         }
         tx.commit()?;
-        Ok(count)
+        Ok((count, covers))
     }
 
     pub fn count_local_tracks(&self) -> AppResult<usize> {
@@ -1311,6 +1381,19 @@ impl Database {
             .flatten();
         conn.execute("DELETE FROM downloads WHERE id = ?", params![id])?;
         Ok(path)
+    }
+
+    pub fn recover_interrupted_downloads(&self) -> AppResult<usize> {
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE downloads
+             SET state = 'failed',
+                 error = 'Interrupted before completion',
+                 updated_at = ?
+             WHERE state IN ('downloading', 'converting')",
+            params![Utc::now().timestamp_millis()],
+        )?;
+        Ok(updated)
     }
 
     pub fn get_loudness(&self, track_id: &str) -> AppResult<Option<LoudnessRecord>> {
@@ -1581,9 +1664,72 @@ mod tests {
         );
         assert_eq!(db.resolve_cover_filename("local-1").unwrap().as_deref(), Some("local-1.jpg"));
 
-        let removed = db.remove_local_folder(r"C:\Music\Synth").unwrap();
+        let (removed, covers) = db.remove_local_folder(r"C:\Music\Synth").unwrap();
         assert_eq!(removed, 1);
+        assert_eq!(covers, vec!["local-1.jpg"]);
         assert!(db.list_local_tracks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn corrupt_setting_row_falls_back_per_key_and_unknown_keys_rejected() {
+        let db = Database::open_in_memory().expect("open db");
+        let mut patch = Map::new();
+        patch.insert("themeArchetype".into(), Value::String("aurora".into()));
+        patch.insert("volume".into(), Value::Number(serde_json::Number::from_f64(0.5).unwrap()));
+        db.update_settings(patch).unwrap();
+
+        // Insert a corrupt value for volume directly in SQLite
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('volume', '\"not-a-number\"')",
+                [],
+            )
+            .unwrap();
+
+        let loaded = db.get_settings().unwrap();
+        assert_eq!(loaded.theme_archetype, "aurora");
+        assert!((loaded.volume - AppSettings::default().volume).abs() < 1e-6);
+
+        let mut bad_patch = Map::new();
+        bad_patch.insert("nonExistentKey".into(), Value::Bool(true));
+        assert!(db.update_settings(bad_patch).is_err());
+    }
+
+    #[test]
+    fn recover_interrupted_downloads_marks_active_jobs_failed() {
+        let db = Database::open_in_memory().expect("open db");
+        let t1 = sample_track("dl-1", "Track One", "Kairo");
+        let t2 = sample_track("dl-2", "Track Two", "Kairo");
+        let t3 = sample_track("dl-3", "Track Three", "Kairo");
+        let mk = |track: Track, state: &str| DownloadItem {
+            id: track.id.clone(),
+            track,
+            format: "mp3".into(),
+            quality: "best_premium".into(),
+            state: state.into(),
+            progress: 0.5,
+            path: None,
+            error: None,
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        db.upsert_download(&mk(t1, "downloading")).unwrap();
+        db.upsert_download(&mk(t2, "converting")).unwrap();
+        db.upsert_download(&mk(t3, "completed")).unwrap();
+
+        let recovered = db.recover_interrupted_downloads().unwrap();
+        assert_eq!(recovered, 2);
+
+        let all = db.list_downloads().unwrap();
+        let by_id: HashMap<_, _> = all.into_iter().map(|d| (d.id.clone(), d)).collect();
+        assert_eq!(by_id["dl-1"].state, "failed");
+        assert_eq!(
+            by_id["dl-1"].error.as_deref(),
+            Some("Interrupted before completion")
+        );
+        assert_eq!(by_id["dl-2"].state, "failed");
+        assert_eq!(by_id["dl-3"].state, "completed");
     }
 
     #[test]

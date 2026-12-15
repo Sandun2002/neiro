@@ -18,6 +18,16 @@ pub fn covers_dir(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("local-covers")
 }
 
+pub fn remove_cover_files(app_data_dir: &Path, filenames: &[String]) {
+    if filenames.is_empty() {
+        return;
+    }
+    let dir = covers_dir(app_data_dir);
+    for name in filenames {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
 pub fn is_supported_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -134,7 +144,9 @@ pub fn scan_folder(db: &Database, app_data_dir: &Path, folder: &str) -> AppResul
         .cloned()
         .collect();
     if !stale_paths.is_empty() {
-        summary.removed = db.delete_local_tracks_by_paths(&stale_paths)?;
+        let (removed, stale_covers) = db.delete_local_tracks_by_paths(&stale_paths)?;
+        summary.removed = removed;
+        remove_cover_files(app_data_dir, &stale_covers);
     }
 
     summary.total = db.count_local_tracks()?;

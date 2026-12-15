@@ -12,7 +12,7 @@ use crate::models::{LyricsResult, Track};
 use crate::ytmusic::innertube::InnerTubeClient;
 
 const CACHE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
-const LRCLIB_USER_AGENT: &str = "Neiro/0.1.0 (https://neiro.dev)";
+const LRCLIB_USER_AGENT: &str = concat!("Neiro/", env!("CARGO_PKG_VERSION"), " (https://neiro.dev)");
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

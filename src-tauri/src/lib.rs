@@ -40,8 +40,10 @@ pub fn run() {
                 .map_err(|e| format!("failed to resolve app data dir: {e}"))?;
             let db_path = app_data.join("neiro.db");
             let database = Database::open(&db_path)?;
+            let _ = database.recover_interrupted_downloads();
 
             let mut settings = database.get_settings()?;
+            downloads::cleanup_orphaned_parts(app.handle(), settings.download_dir.as_deref());
             if !settings.onboarded {
                 let threads = std::thread::available_parallelism()
                     .map(|n| n.get())

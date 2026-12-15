@@ -90,6 +90,12 @@ impl AudioBufferCache {
         guard.0.remove(video_id);
         guard.1.retain(|k| k != video_id);
     }
+
+    pub async fn clear(&self) {
+        let mut guard = self.entries.write().await;
+        guard.0.clear();
+        guard.1.clear();
+    }
 }
 
 pub fn media_url(kind: &str, id: &str) -> String {
@@ -215,7 +221,7 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
                 )
             }
         };
-        return serve_file_with_range(&path, range_header.as_deref(), cors_origin);
+        return serve_file_with_range(&path, range_header.as_deref(), cors_origin).await;
     }
 
     if kind == "stream" {
@@ -269,7 +275,9 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
             }
         };
         let cover_path = local::covers_dir(&app_data).join(filename);
-        let Ok(bytes) = std::fs::read(&cover_path) else {
+        let cover_read_path = cover_path.clone();
+        let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&cover_read_path)).await
+        else {
             return json_error_with_origin(
                 StatusCode::NOT_FOUND,
                 "cover file missing",
@@ -300,20 +308,8 @@ async fn serve_remote_stream(
     app: &AppHandle,
     video_id: &str,
     range_header: Option<&str>,
-    cors_origin: &str,
+    cors_origin: &'static str,
 ) -> Response<Vec<u8>> {
-    // 0. Instant Spotify-style bounded disk cache hit (0 network, < 1ms)
-    if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
-        if let Some((audio_path, meta)) = disk_cache.lookup(video_id) {
-            return serve_file_with_range_inner(
-                &audio_path,
-                Some(&meta.mime),
-                range_header,
-                cors_origin,
-            );
-        }
-    }
-
     let Some(db) = app.try_state::<Database>() else {
         return json_error_with_origin(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -321,6 +317,38 @@ async fn serve_remote_stream(
             cors_origin,
         );
     };
+    let settings = match db.get_settings() {
+        Ok(s) => s,
+        Err(e) => {
+            return json_error_with_origin(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                e.to_string(),
+                cors_origin,
+            )
+        }
+    };
+    let account = db.get_ytm_account_status().unwrap_or_default();
+    let expect_premium = settings.ytm_stream_with_account
+        && account.signed_in
+        && account.is_premium
+        && settings.ytm_audio_quality == "best_premium";
+
+    // 0. Instant Spotify-style bounded disk cache hit (0 network, < 1ms)
+    if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
+        if let Some((audio_path, meta)) = disk_cache
+            .lookup(video_id, &settings.ytm_audio_quality, expect_premium)
+            .await
+        {
+            return serve_file_with_range_inner(
+                &audio_path,
+                Some(&meta.mime),
+                range_header,
+                cors_origin,
+            )
+            .await;
+        }
+    }
+
     let Some(ytm) = app.try_state::<YtMusicService>() else {
         return json_error_with_origin(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -406,17 +434,6 @@ async fn serve_remote_stream(
             }
         }
     }
-
-    let settings = match db.get_settings() {
-        Ok(s) => s,
-        Err(e) => {
-            return json_error_with_origin(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                e.to_string(),
-                cors_origin,
-            )
-        }
-    };
 
     let mut info = match ytm.resolve_stream(video_id, &settings, &db).await {
         Ok(s) => s,
@@ -528,6 +545,7 @@ async fn serve_remote_stream(
                     info.clone(),
                     mime,
                     full_bytes,
+                    settings.ytm_audio_quality.clone(),
                     settings.audio_cache_max_mb,
                 );
             }
@@ -862,6 +880,7 @@ async fn fill_remaining_buffer(
                 info.clone(),
                 mime,
                 full_bytes,
+                settings.ytm_audio_quality.clone(),
                 settings.audio_cache_max_mb,
             );
             return Ok(());
@@ -1024,6 +1043,7 @@ fn commit_buffer_to_disk(
     info: StreamInfo,
     mime: String,
     bytes: Vec<u8>,
+    quality: String,
     max_mb: u32,
 ) {
     if max_mb == 0 || bytes.is_empty() {
@@ -1041,6 +1061,7 @@ fn commit_buffer_to_disk(
             codec: info.codec,
             format_id: info.format_id,
             is_premium_stream: info.is_premium_stream,
+            quality,
             duration_ms: info.duration_ms,
             last_accessed_ms: Utc::now().timestamp_millis(),
         };
@@ -1049,14 +1070,26 @@ fn commit_buffer_to_disk(
 }
 
 pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
-    if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
-        if disk_cache.lookup(video_id).is_some() {
-            return;
-        }
-    }
     let Some(db) = app.try_state::<Database>() else {
         return;
     };
+    let Ok(settings) = db.get_settings() else {
+        return;
+    };
+    let account = db.get_ytm_account_status().unwrap_or_default();
+    let expect_premium = settings.ytm_stream_with_account
+        && account.signed_in
+        && account.is_premium
+        && settings.ytm_audio_quality == "best_premium";
+    if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
+        if disk_cache
+            .lookup(video_id, &settings.ytm_audio_quality, expect_premium)
+            .await
+            .is_some()
+        {
+            return;
+        }
+    }
     let Some(ytm) = app.try_state::<YtMusicService>() else {
         return;
     };
@@ -1069,9 +1102,6 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             return;
         }
     }
-    let Ok(settings) = db.get_settings() else {
-        return;
-    };
     let Ok(mut info) = ytm.resolve_stream(video_id, &settings, &db).await else {
         return;
     };
@@ -1132,20 +1162,50 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             info,
             content_type,
             bytes,
+            settings.ytm_audio_quality.clone(),
             settings.audio_cache_max_mb,
         );
     }
 }
 
-fn serve_file_with_range(
+async fn serve_file_with_range(
     path: &Path,
     range_header: Option<&str>,
-    cors_origin: &str,
+    cors_origin: &'static str,
 ) -> Response<Vec<u8>> {
-    serve_file_with_range_inner(path, None, range_header, cors_origin)
+    serve_file_with_range_inner(path, None, range_header, cors_origin).await
 }
 
-fn serve_file_with_range_inner(
+async fn serve_file_with_range_inner(
+    path: &Path,
+    mime_override: Option<&str>,
+    range_header: Option<&str>,
+    cors_origin: &'static str,
+) -> Response<Vec<u8>> {
+    let path_owned = path.to_path_buf();
+    let mime_owned = mime_override.map(str::to_string);
+    let range_owned = range_header.map(str::to_string);
+
+    match tokio::task::spawn_blocking(move || {
+        serve_file_with_range_blocking(
+            &path_owned,
+            mime_owned.as_deref(),
+            range_owned.as_deref(),
+            cors_origin,
+        )
+    })
+    .await
+    {
+        Ok(resp) => resp,
+        Err(_) => json_error_with_origin(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "file serving task failed",
+            cors_origin,
+        ),
+    }
+}
+
+fn serve_file_with_range_blocking(
     path: &Path,
     mime_override: Option<&str>,
     range_header: Option<&str>,
@@ -1203,9 +1263,42 @@ fn serve_file_with_range_inner(
                     cors_origin,
                 )
             })
+    } else if size > MAX_CHUNK_BYTES {
+        let len = MAX_CHUNK_BYTES as usize;
+        let mut buf = vec![0u8; len];
+        if file.read_exact(&mut buf).is_err() {
+            return json_error_with_origin(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "read failed",
+                cors_origin,
+            );
+        }
+
+        Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .header(
+                header::CONTENT_RANGE,
+                format!("bytes 0-{}/{}", MAX_CHUNK_BYTES - 1, size),
+            )
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "content-length, content-range, accept-ranges",
+            )
+            .body(buf)
+            .unwrap_or_else(|_| {
+                json_error_with_origin(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "response build",
+                    cors_origin,
+                )
+            })
     } else {
-        let mut buf = Vec::with_capacity(size.min(16 * 1024 * 1024) as usize);
-        if file.read_to_end(&mut buf).is_err() {
+        let mut buf = vec![0u8; size as usize];
+        if size > 0 && file.read_exact(&mut buf).is_err() {
             return json_error_with_origin(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "read failed",

@@ -8,6 +8,7 @@ use crate::downloads::{self, DownloadManager};
 use crate::error::{AppError, AppResult};
 use crate::local;
 use crate::lyrics;
+use crate::media_protocol::AudioBufferCache;
 use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
     HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
@@ -55,6 +56,8 @@ pub async fn settings_update(
 ) -> AppResult<AppSettings> {
     let mica_changed = patch.get("mica").and_then(|v| v.as_bool());
     let cache_cap_changed = patch.get("audioCacheMaxMb").is_some();
+    let quality_changed =
+        patch.contains_key("ytmAudioQuality") || patch.contains_key("ytmStreamWithAccount");
     let updated = db.update_settings(patch)?;
     if let Some(mica) = mica_changed {
         if let Some(win) = app.get_webview_window("main") {
@@ -64,6 +67,11 @@ pub async fn settings_update(
     if cache_cap_changed {
         if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
             disk_cache.enforce_cap(updated.audio_cache_max_mb).await;
+        }
+    }
+    if quality_changed {
+        if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
+            buffer_cache.clear().await;
         }
     }
     Ok(updated)
@@ -304,7 +312,17 @@ pub async fn player_resolve_stream(
         }
     }
 
-    if let Some((_, cached)) = disk_cache.lookup(&video_id) {
+    let settings = db.get_settings()?;
+    let account = db.get_ytm_account_status().unwrap_or_default();
+    let expect_premium = settings.ytm_stream_with_account
+        && account.signed_in
+        && account.is_premium
+        && settings.ytm_audio_quality == "best_premium";
+
+    if let Some((_, cached)) = disk_cache
+        .lookup(&video_id, &settings.ytm_audio_quality, expect_premium)
+        .await
+    {
         return Ok(StreamMeta {
             video_id: cached.video_id.clone(),
             stream_url: crate::media_protocol::media_url("stream", &cached.video_id),
@@ -317,7 +335,6 @@ pub async fn player_resolve_stream(
         });
     }
 
-    let settings = db.get_settings()?;
     let info = ytm.resolve_stream(&video_id, &settings, &db).await?;
     Ok(StreamMeta {
         video_id: info.video_id.clone(),
@@ -384,6 +401,9 @@ pub async fn ytm_import_cookies(
 ) -> AppResult<YtmAccountStatus> {
     let cookies = auth::parse_cookies_input(&raw_text);
     let status = ytm.verify_and_save_cookies(&db, cookies).await?;
+    if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
+        buffer_cache.clear().await;
+    }
     let _ = app.emit("neiro:ytm-account", &status);
     Ok(status)
 }
@@ -406,6 +426,9 @@ pub async fn ytm_account_disconnect(
     ytm: State<'_, YtMusicService>,
 ) -> AppResult<YtmAccountStatus> {
     ytm.stream_cache.clear().await;
+    if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
+        buffer_cache.clear().await;
+    }
     let status = db.clear_ytm_account()?;
     let _ = app.emit("neiro:ytm-account", &status);
     Ok(status)
@@ -477,8 +500,18 @@ pub async fn local_add_folder(app: AppHandle, path: String) -> AppResult<ScanSum
 }
 
 #[tauri::command]
-pub fn local_remove_folder(db: State<'_, Database>, path: String) -> AppResult<usize> {
-    db.remove_local_folder(&path)
+pub fn local_remove_folder(
+    app: AppHandle,
+    db: State<'_, Database>,
+    path: String,
+) -> AppResult<usize> {
+    let (removed, covers) = db.remove_local_folder(&path)?;
+    if !covers.is_empty() {
+        if let Ok(app_data) = app.path().app_data_dir() {
+            local::remove_cover_files(&app_data, &covers);
+        }
+    }
+    Ok(removed)
 }
 
 #[tauri::command]
