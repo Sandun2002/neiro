@@ -83,9 +83,19 @@ pub async fn resolve_stream(
     }
 
     // Primary Premium / resilient tier via on-demand yt-dlp (exits immediately)
-    let info = resolve_via_ytdlp(video_id, quality, cookies, with_account).await?;
-    cache.put(cache_key, info.clone()).await;
-    Ok(info)
+    match resolve_via_ytdlp(video_id, quality, cookies, with_account).await {
+        Ok(info) => {
+            cache.put(cache_key, info.clone()).await;
+            Ok(info)
+        }
+        Err(ytdlp_err) => {
+            if let Ok(info) = try_native_android_vr(http, video_id, quality).await {
+                cache.put(cache_key, info.clone()).await;
+                return Ok(info);
+            }
+            Err(ytdlp_err)
+        }
+    }
 }
 
 async fn try_native_android_vr(
@@ -240,10 +250,10 @@ async fn resolve_via_ytdlp(
     with_account: bool,
 ) -> AppResult<StreamInfo> {
     let fmt = match quality {
-        "best_premium" => "141/774/251/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
-        "high" => "251/140/bestaudio[abr<=192]/bestaudio",
-        "normal" => "250/139/bestaudio[abr<=128]/bestaudio",
-        _ => "141/774/251/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+        "best_premium" => "141/774/251/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
+        "high" => "251/140/bestaudio[abr<=192][protocol=https]/bestaudio[protocol=https]/bestaudio",
+        "normal" => "250/139/bestaudio[abr<=128][protocol=https]/bestaudio[protocol=https]/bestaudio",
+        _ => "141/774/251/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
     };
 
     let has_cookies = with_account && is_signed_in_cookies(cookies);
@@ -257,12 +267,19 @@ async fn resolve_via_ytdlp(
 
     if let Some(ref ck_path) = cookie_path {
         if let Ok(info) =
-            run_ytdlp(video_id, fmt, Some(ck_path), Some("youtube:player_client=web_music,tv,default"))
+            run_ytdlp(video_id, fmt, Some(ck_path), Some("youtube:player_client=web_music,tv"))
                 .await
         {
             return Ok(info);
         }
-        return run_ytdlp(video_id, fmt, Some(ck_path), None).await;
+        if let Ok(info) =
+            run_ytdlp(video_id, fmt, Some(ck_path), Some("youtube:player_client=tv,mweb"))
+                .await
+        {
+            return Ok(info);
+        }
+        // If YouTube challenges authenticated cookies without a PO token ("The page needs to be reloaded"),
+        // fall through to cookie-less yt-dlp so playback succeeds instead of failing.
     }
 
     run_ytdlp(video_id, fmt, None, None).await

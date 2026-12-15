@@ -87,7 +87,7 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
     case "app_get_info":
       return {
         name: "Neiro",
-        version: "0.1.2",
+        version: "0.1.3",
         platform: "browser-preview",
         micaSupported: false,
         cpuThreads: navigator.hardwareConcurrency || 8,
