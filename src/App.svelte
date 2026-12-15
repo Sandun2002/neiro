@@ -103,11 +103,79 @@
         appStore.goForward();
         return;
       }
-      if (e.code === "Space" && !isEditableTarget(e.target) && !appStore.commandPaletteOpen) {
+      if (isEditableTarget(e.target) || appStore.commandPaletteOpen || appStore.createPlaylistOpen) {
+        return;
+      }
+      if (e.code === "Space") {
+        if (e.target instanceof HTMLButtonElement) return;
         if (playerStore.currentTrack) {
           e.preventDefault();
           void playerStore.togglePlay();
         }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      switch (e.key) {
+        case "ArrowRight":
+          if (playerStore.currentTrack) {
+            e.preventDefault();
+            playerStore.seek(
+              Math.min(playerStore.duration || playerStore.currentTime + 5, playerStore.currentTime + 5)
+            );
+          }
+          break;
+        case "ArrowLeft":
+          if (playerStore.currentTrack) {
+            e.preventDefault();
+            playerStore.seek(Math.max(0, playerStore.currentTime - 5));
+          }
+          break;
+        case "ArrowUp":
+          e.preventDefault();
+          playerStore.setVolume(appStore.settings.volume + 0.05);
+          break;
+        case "ArrowDown":
+          e.preventDefault();
+          playerStore.setVolume(appStore.settings.volume - 0.05);
+          break;
+        case "m":
+        case "M":
+          e.preventDefault();
+          void playerStore.toggleMute();
+          break;
+        case "n":
+        case "N":
+          if (playerStore.currentTrack) {
+            e.preventDefault();
+            void playerStore.next(false);
+          }
+          break;
+        case "p":
+        case "P":
+          if (playerStore.currentTrack) {
+            e.preventDefault();
+            void playerStore.prev();
+          }
+          break;
+        case "l":
+        case "L":
+          if (playerStore.currentTrack) {
+            e.preventDefault();
+            void libraryStore.toggleLike(playerStore.currentTrack);
+          }
+          break;
+        case "q":
+        case "Q":
+          e.preventDefault();
+          appStore.toggleDrawer("queue");
+          break;
+        case "Escape":
+          if (appStore.rightDrawer !== null) {
+            e.preventDefault();
+            appStore.rightDrawer = null;
+          }
+          break;
       }
     };
 

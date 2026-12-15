@@ -1,12 +1,17 @@
 <script lang="ts">
   import { appStore } from "$lib/stores/app.svelte";
+  import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import { formatArtists, formatTime } from "$lib/utils/format";
   import Icon from "./Icon.svelte";
 
   const track = $derived(playerStore.currentTrack);
+  const liked = $derived(libraryStore.isLiked(track?.id));
+  let isScrubbing = $state(false);
+  let scrubValue = $state(0);
+  const displayTime = $derived(isScrubbing ? scrubValue : playerStore.currentTime);
   const pct = $derived(
-    playerStore.duration > 0 ? Math.min(100, (playerStore.currentTime / playerStore.duration) * 100) : 0
+    playerStore.duration > 0 ? Math.min(100, (displayTime / playerStore.duration) * 100) : 0
   );
 </script>
 
@@ -34,7 +39,31 @@
       </div>
     </div>
 
-    <div class="flex items-center gap-1 shrink-0">
+    <div class="flex items-center gap-0.5 shrink-0">
+      <button
+        type="button"
+        onclick={() => track && void libraryStore.toggleLike(track)}
+        disabled={!track}
+        class="size-7 grid place-items-center rounded-lg transition {liked
+          ? 'text-[var(--accent)]'
+          : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.08]'} disabled:opacity-35"
+        title={liked ? "Unlike" : "Like"}
+        aria-label="Toggle like"
+      >
+        <Icon name={liked ? "heart-filled" : "heart"} size={13} />
+      </button>
+      <button
+        type="button"
+        onclick={() => void playerStore.toggleMute()}
+        class="size-7 grid place-items-center rounded-lg text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.08] transition"
+        title={appStore.settings.muted ? "Unmute" : "Mute"}
+        aria-label="Toggle mute"
+      >
+        <Icon
+          name={appStore.settings.muted || appStore.settings.volume === 0 ? "volume-mute" : "volume"}
+          size={13}
+        />
+      </button>
       <button
         type="button"
         onclick={() => void playerStore.prev()}
@@ -48,7 +77,7 @@
         type="button"
         onclick={() => void playerStore.togglePlay()}
         disabled={!track}
-        class="size-8 grid place-items-center rounded-full bg-[var(--fg-0)] text-[var(--bg-0)] hover:scale-105 disabled:opacity-40 transition"
+        class="size-8 grid place-items-center rounded-full bg-[var(--fg-0)] text-[var(--bg-0)] hover:scale-105 disabled:opacity-40 transition mx-0.5"
         aria-label={playerStore.loadingTrackId === track?.id || playerStore.isBuffering
           ? "Buffering"
           : playerStore.isPlaying
@@ -73,7 +102,7 @@
       <button
         type="button"
         onclick={() => void appStore.toggleMiniMode(false)}
-        class="size-7 grid place-items-center rounded-lg text-[var(--fg-1)] hover:text-[var(--accent)] hover:bg-white/[0.08] ml-1 transition"
+        class="size-7 grid place-items-center rounded-lg text-[var(--fg-1)] hover:text-[var(--accent)] hover:bg-white/[0.08] ml-0.5 transition"
         title="Expand Neiro"
         aria-label="Exit Mini Player"
       >
@@ -82,18 +111,42 @@
     </div>
   </div>
 
-  <!-- Bottom progress bar -->
+  <!-- Bottom interactive scrub bar -->
   <div class="flex items-center gap-2 pt-2">
-    <span class="font-mono-num text-[10px] text-[var(--fg-2)]">
-      {formatTime(playerStore.currentTime)}
+    <span class="font-mono-num text-[10px] text-[var(--fg-2)] w-8 text-right">
+      {formatTime(displayTime)}
     </span>
-    <div class="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
-      <div
-        class="h-full rounded-full transition-[width] duration-150"
-        style={`width: ${pct}%; background: linear-gradient(90deg, var(--accent), var(--accent-2));`}
-      ></div>
-    </div>
-    <span class="font-mono-num text-[10px] text-[var(--fg-2)]">
+    <input
+      type="range"
+      min="0"
+      max={Math.max(1, playerStore.duration)}
+      step="0.25"
+      value={displayTime}
+      disabled={!track}
+      onpointerdown={() => {
+        isScrubbing = true;
+        scrubValue = playerStore.currentTime;
+      }}
+      oninput={(e) => {
+        isScrubbing = true;
+        scrubValue = Number((e.currentTarget as HTMLInputElement).value);
+      }}
+      onchange={(e) => {
+        const v = Number((e.currentTarget as HTMLInputElement).value);
+        isScrubbing = false;
+        playerStore.seek(v);
+      }}
+      onpointerup={() => {
+        if (isScrubbing) {
+          isScrubbing = false;
+          playerStore.seek(scrubValue);
+        }
+      }}
+      aria-label="Seek"
+      class="neiro-range flex-1 disabled:opacity-40"
+      style={`background: linear-gradient(to right, var(--accent) ${pct}%, rgba(255,255,255,0.14) ${pct}%); height: 4px; border-radius: 999px;`}
+    />
+    <span class="font-mono-num text-[10px] text-[var(--fg-2)] w-8">
       {formatTime(playerStore.duration)}
     </span>
   </div>

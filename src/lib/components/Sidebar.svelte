@@ -14,6 +14,13 @@
     }
   });
 
+  const totalLikedCount = $derived(
+    new Set([
+      ...(viewCache.ytmLiked?.tracks.map((t) => t.id) ?? []),
+      ...libraryStore.likedTracks.map((t) => t.id),
+    ]).size
+  );
+
   interface NavItem {
     label: string;
     icon: IconName;
@@ -120,9 +127,9 @@
         />
         {#if !appStore.sidebarCollapsed}
           <span class="truncate">{item.label}</span>
-          {#if item.label === "Liked Songs" && (viewCache.ytmLiked?.tracks.length || libraryStore.likedTracks.length) > 0}
+          {#if item.label === "Liked Songs" && totalLikedCount > 0}
             <span class="ml-auto font-mono-num text-[11px] text-[var(--fg-2)]">
-              {viewCache.ytmLiked?.tracks.length || libraryStore.likedTracks.length}
+              {totalLikedCount}
             </span>
           {:else if item.label === "Downloads" && (downloadsStore.activeItems.length > 0 || downloadsStore.completedItems.length > 0)}
             <span

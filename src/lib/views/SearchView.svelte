@@ -16,6 +16,7 @@
   let activeTab = $state<FilterTab>(viewCache.searchTab);
   let suggestions = $state<string[]>([]);
   let showSuggestions = $state(false);
+  let activeSuggestion = $state(-1);
   let remoteResults = $derived(viewCache.searchRemoteResults);
   let localResults = $derived(viewCache.searchLocalResults);
   let searching = $state(false);
@@ -120,9 +121,19 @@
     };
   });
 
+  $effect(() => {
+    if (appStore.route.kind === "search" && appStore.route.query && appStore.route.query !== query) {
+      query = appStore.route.query;
+      showSuggestions = false;
+      activeSuggestion = -1;
+      void executeSearch(appStore.route.query, activeTab, true);
+    }
+  });
+
   function pickSuggestion(text: string) {
     query = text;
     showSuggestions = false;
+    activeSuggestion = -1;
     void executeSearch(text, activeTab, true);
   }
 </script>
@@ -139,10 +150,36 @@
       <input
         bind:value={query}
         onfocus={() => (showSuggestions = true)}
+        oninput={() => {
+          showSuggestions = true;
+          activeSuggestion = -1;
+        }}
         onblur={() => setTimeout(() => (showSuggestions = false), 150)}
         onkeydown={(e) => {
-          if (e.key === "Enter") {
+          if (e.key === "ArrowDown" && showSuggestions && suggestions.length > 0) {
+            e.preventDefault();
+            activeSuggestion = (activeSuggestion + 1) % suggestions.length;
+            return;
+          }
+          if (e.key === "ArrowUp" && showSuggestions && suggestions.length > 0) {
+            e.preventDefault();
+            activeSuggestion = (activeSuggestion - 1 + suggestions.length) % suggestions.length;
+            return;
+          }
+          if (e.key === "Escape" && showSuggestions) {
+            e.preventDefault();
             showSuggestions = false;
+            activeSuggestion = -1;
+            return;
+          }
+          if (e.key === "Enter") {
+            if (showSuggestions && activeSuggestion >= 0 && suggestions[activeSuggestion]) {
+              e.preventDefault();
+              pickSuggestion(suggestions[activeSuggestion]);
+              return;
+            }
+            showSuggestions = false;
+            activeSuggestion = -1;
             void executeSearch(query, activeTab, true);
           }
         }}
@@ -152,11 +189,14 @@
 
       {#if showSuggestions && suggestions.length > 0 && query.trim()}
         <div class="absolute inset-x-0 top-12 z-40 rounded-2xl bg-[var(--bg-1)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
-          {#each suggestions as item}
+          {#each suggestions as item, idx}
             <button
               type="button"
+              onmouseenter={() => (activeSuggestion = idx)}
               onmousedown={() => pickSuggestion(item)}
-              class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs text-[var(--fg-0)] hover:bg-white/[0.06] transition"
+              class="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs text-[var(--fg-0)] transition {idx === activeSuggestion
+                ? 'bg-white/[0.1] ring-1 ring-[var(--accent)]/40'
+                : 'hover:bg-white/[0.06]'}"
             >
               <Icon name="search" size={13} class="text-[var(--fg-2)] shrink-0" />
               <span class="truncate">{item}</span>

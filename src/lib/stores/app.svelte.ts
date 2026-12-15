@@ -229,11 +229,16 @@ class AppStore {
   }
 
   toast(message: string, tone: ToastItem["tone"] = "info"): void {
+    if (this.toasts[this.toasts.length - 1]?.message === message) return;
     const id = crypto.randomUUID();
-    this.toasts = [...this.toasts, { id, message, tone }];
+    this.toasts = [...this.toasts, { id, message, tone }].slice(-4);
     setTimeout(() => {
-      this.toasts = this.toasts.filter((t) => t.id !== id);
+      this.dismissToast(id);
     }, 3400);
+  }
+
+  dismissToast(id: string): void {
+    this.toasts = this.toasts.filter((t) => t.id !== id);
   }
 }
 

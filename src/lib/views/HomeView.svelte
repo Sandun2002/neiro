@@ -10,6 +10,12 @@
   import { greetingForHour } from "$lib/utils/format";
 
   const greeting = greetingForHour();
+  const totalLikedCount = $derived(
+    new Set([
+      ...(viewCache.ytmLiked?.tracks.map((t) => t.id) ?? []),
+      ...libraryStore.likedTracks.map((t) => t.id),
+    ]).size
+  );
 
   let shelves = $state<HomeShelf[]>(viewCache.homeShelves ?? []);
   let loadingFeed = $state(viewCache.homeShelves === null);
@@ -176,7 +182,7 @@
             Liked Songs
           </div>
           <div class="text-xs text-[var(--fg-2)]">
-            {viewCache.ytmLiked?.tracks.length || libraryStore.likedTracks.length} saved tracks
+            {totalLikedCount} saved tracks
           </div>
         </div>
       </button>
