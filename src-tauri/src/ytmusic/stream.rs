@@ -1,0 +1,382 @@
+use std::collections::HashMap;
+
+use chrono::Utc;
+use reqwest::Client;
+use serde_json::{json, Value};
+use tokio::process::Command;
+use tokio::sync::RwLock;
+use url::Url;
+
+use crate::error::{AppError, AppResult};
+use crate::models::{StreamInfo, YtmCookie};
+use crate::ytmusic::auth::{is_signed_in_cookies, TempCookieFile};
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Default)]
+pub struct StreamCache {
+    entries: RwLock<HashMap<String, StreamInfo>>,
+}
+
+impl StreamCache {
+    pub async fn get(&self, key: &str) -> Option<StreamInfo> {
+        let now = Utc::now().timestamp_millis();
+        let guard = self.entries.read().await;
+        guard
+            .get(key)
+            .filter(|info| info.expires_at_ms > now + 600_000)
+            .cloned()
+    }
+
+    pub async fn put(&self, key: String, info: StreamInfo) {
+        let mut guard = self.entries.write().await;
+        guard.insert(key, info);
+    }
+
+    pub async fn invalidate_video(&self, video_id: &str) {
+        let mut guard = self.entries.write().await;
+        let prefix = format!("{video_id}:");
+        guard.retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    pub async fn clear(&self) {
+        let mut guard = self.entries.write().await;
+        guard.clear();
+    }
+}
+
+pub fn validate_video_id(video_id: &str) -> AppResult<()> {
+    let valid = video_id.len() == 11
+        && video_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !valid {
+        return Err(AppError::InvalidInput(format!(
+            "invalid YouTube video id: {video_id}"
+        )));
+    }
+    Ok(())
+}
+
+pub async fn resolve_stream(
+    http: &Client,
+    cache: &StreamCache,
+    video_id: &str,
+    quality: &str,
+    cookies: &[YtmCookie],
+    with_account: bool,
+) -> AppResult<StreamInfo> {
+    validate_video_id(video_id)?;
+
+    let cache_key = format!("{video_id}:{quality}:{with_account}");
+    if let Some(hit) = cache.get(&cache_key).await {
+        return Ok(hit);
+    }
+
+    // Fast native tier (~200ms) for anonymous or non-premium requests
+    if !with_account || quality != "best_premium" {
+        if let Ok(info) = try_native_android_vr(http, video_id, quality).await {
+            cache.put(cache_key, info.clone()).await;
+            return Ok(info);
+        }
+    }
+
+    // Primary Premium / resilient tier via on-demand yt-dlp (exits immediately)
+    let info = resolve_via_ytdlp(video_id, quality, cookies, with_account).await?;
+    cache.put(cache_key, info.clone()).await;
+    Ok(info)
+}
+
+async fn try_native_android_vr(
+    http: &Client,
+    video_id: &str,
+    quality: &str,
+) -> AppResult<StreamInfo> {
+    let body = json!({
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": {
+            "client": {
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.60.19",
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32,
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+
+    let resp = http
+        .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("X-YouTube-Client-Name", "28")
+        .header("X-YouTube-Client-Version", "1.60.19")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("native player request failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(AppError::Internal(format!(
+            "native player HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| AppError::Internal(format!("native player json error: {e}")))?;
+
+    let formats = data["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .ok_or_else(|| AppError::NotFound("no adaptive formats".into()))?;
+
+    let target_max_kbps: u64 = match quality {
+        "normal" => 135,
+        "high" => 195,
+        _ => 1000,
+    };
+
+    let mut audio_formats: Vec<&Value> = formats
+        .iter()
+        .filter(|f| {
+            f["mimeType"]
+                .as_str()
+                .map(|m| m.starts_with("audio/"))
+                .unwrap_or(false)
+                && f["url"].as_str().map(|u| !u.is_empty()).unwrap_or(false)
+        })
+        .collect();
+
+    if audio_formats.is_empty() {
+        return Err(AppError::NotFound("no direct audio format url".into()));
+    }
+
+    audio_formats.sort_by_key(|f| {
+        let kbps = f["averageBitrate"]
+            .as_u64()
+            .or_else(|| f["bitrate"].as_u64())
+            .unwrap_or(0)
+            / 1000;
+        let under_cap = kbps <= target_max_kbps;
+        let opus_bonus = if f["mimeType"]
+            .as_str()
+            .unwrap_or("")
+            .contains("opus")
+        {
+            20
+        } else {
+            0
+        };
+        (under_cap, kbps + opus_bonus)
+    });
+
+    let chosen = *audio_formats
+        .last()
+        .ok_or_else(|| AppError::NotFound("no chosen audio format".into()))?;
+
+    let url = chosen["url"]
+        .as_str()
+        .ok_or_else(|| AppError::NotFound("missing stream url".into()))?
+        .to_string();
+
+    let raw_mime = chosen["mimeType"]
+        .as_str()
+        .unwrap_or("audio/webm")
+        .split(';')
+        .next()
+        .unwrap_or("audio/webm")
+        .to_string();
+
+    let codec = chosen["mimeType"]
+        .as_str()
+        .and_then(|m| m.split("codecs=\"").nth(1))
+        .and_then(|s| s.split('"').next())
+        .map(|s| s.to_string());
+
+    let bitrate_kbps = chosen["averageBitrate"]
+        .as_u64()
+        .or_else(|| chosen["bitrate"].as_u64())
+        .map(|b| (b / 1000) as u32);
+
+    let duration_ms = chosen["approxDurationMs"]
+        .as_str()
+        .and_then(|s| s.parse::<i64>().ok());
+
+    let format_id = chosen["itag"].as_u64().map(|id| id.to_string());
+    let now = Utc::now().timestamp_millis();
+    let expires_at_ms = extract_expire_ms(&url).unwrap_or(now + 3 * 3600 * 1000);
+
+    let mut headers = HashMap::new();
+    headers.insert("Origin".into(), "https://www.youtube.com".into());
+    headers.insert("Referer".into(), "https://www.youtube.com/".into());
+
+    Ok(StreamInfo {
+        video_id: video_id.to_string(),
+        url,
+        mime: raw_mime,
+        bitrate_kbps,
+        codec,
+        format_id,
+        is_premium_stream: false,
+        duration_ms,
+        expires_at_ms,
+        issued_at_ms: now,
+        headers,
+    })
+}
+
+async fn resolve_via_ytdlp(
+    video_id: &str,
+    quality: &str,
+    cookies: &[YtmCookie],
+    with_account: bool,
+) -> AppResult<StreamInfo> {
+    let fmt = match quality {
+        "best_premium" => "141/774/251/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+        "high" => "251/140/bestaudio[abr<=192]/bestaudio",
+        "normal" => "250/139/bestaudio[abr<=128]/bestaudio",
+        _ => "141/774/251/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+    };
+
+    let has_cookies = with_account && is_signed_in_cookies(cookies);
+    let temp_cookies = if has_cookies {
+        Some(TempCookieFile::write(cookies)?)
+    } else {
+        None
+    };
+
+    let cookie_path = temp_cookies.as_ref().map(|c| c.path().to_path_buf());
+
+    if let Some(ref ck_path) = cookie_path {
+        if let Ok(info) =
+            run_ytdlp(video_id, fmt, Some(ck_path), Some("youtube:player_client=web_music,tv,default"))
+                .await
+        {
+            return Ok(info);
+        }
+        return run_ytdlp(video_id, fmt, Some(ck_path), None).await;
+    }
+
+    run_ytdlp(video_id, fmt, None, None).await
+}
+
+async fn run_ytdlp(
+    video_id: &str,
+    fmt: &str,
+    cookie_path: Option<&std::path::Path>,
+    extractor_args: Option<&str>,
+) -> AppResult<StreamInfo> {
+    let mut cmd = Command::new("yt-dlp");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    cmd.args([
+        "--dump-single-json",
+        "--no-playlist",
+        "--no-warnings",
+        "-f",
+        fmt,
+    ]);
+
+    if let Some(ck) = cookie_path {
+        cmd.arg("--cookies").arg(ck);
+    }
+    if let Some(ea) = extractor_args {
+        cmd.arg("--extractor-args").arg(ea);
+    }
+
+    cmd.arg(format!("https://music.youtube.com/watch?v={video_id}"));
+
+    let output = cmd.output().await.map_err(|e| {
+        AppError::Internal(format!(
+            "failed to invoke yt-dlp (ensure yt-dlp is installed on PATH): {e}"
+        ))
+    })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = stderr
+            .lines()
+            .last()
+            .unwrap_or("yt-dlp failed to resolve stream")
+            .trim();
+        return Err(AppError::Internal(format!("yt-dlp error: {msg}")));
+    }
+
+    let info: Value = serde_json::from_slice(&output.stdout)?;
+    let url = info["url"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| AppError::NotFound("yt-dlp returned no playable audio url".into()))?
+        .to_string();
+
+    let format_id = info["format_id"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| info["format_id"].as_u64().map(|n| n.to_string()));
+    let codec = info["acodec"]
+        .as_str()
+        .filter(|&c| c != "none")
+        .map(|s| s.to_string());
+    let bitrate_kbps = info["abr"].as_f64().map(|v| v.round() as u32);
+    let duration_ms = info["duration"].as_f64().map(|d| (d * 1000.0).round() as i64);
+
+    let mime = match (info["ext"].as_str(), codec.as_deref()) {
+        (Some("m4a"), _) | (Some("mp4"), _) => "audio/mp4",
+        (Some("webm"), _) => "audio/webm",
+        (Some("opus"), _) | (Some("ogg"), _) => "audio/ogg",
+        (_, Some(c)) if c.contains("mp4a") => "audio/mp4",
+        (_, Some(c)) if c.contains("opus") => "audio/webm",
+        _ => "audio/mp4",
+    }
+    .to_string();
+
+    let is_premium_stream = matches!(format_id.as_deref(), Some("141") | Some("774"))
+        || bitrate_kbps.unwrap_or(0) >= 220;
+
+    let mut headers = HashMap::new();
+    if let Some(map) = info["http_headers"].as_object() {
+        for (k, v) in map {
+            if let Some(val) = v.as_str() {
+                headers.insert(k.clone(), val.to_string());
+            }
+        }
+    }
+
+    let now = Utc::now().timestamp_millis();
+    let expires_at_ms = extract_expire_ms(&url).unwrap_or(now + 3 * 3600 * 1000);
+
+    Ok(StreamInfo {
+        video_id: video_id.to_string(),
+        url,
+        mime,
+        bitrate_kbps,
+        codec,
+        format_id,
+        is_premium_stream,
+        duration_ms,
+        expires_at_ms,
+        issued_at_ms: now,
+        headers,
+    })
+}
+
+fn extract_expire_ms(url_str: &str) -> Option<i64> {
+    let parsed = Url::parse(url_str).ok()?;
+    for (k, v) in parsed.query_pairs() {
+        if k == "expire" {
+            if let Ok(secs) = v.parse::<i64>() {
+                return Some(secs * 1000);
+            }
+        }
+    }
+    None
+}

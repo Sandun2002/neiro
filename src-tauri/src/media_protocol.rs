@@ -1,13 +1,32 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::Duration;
 
+use chrono::Utc;
 use tauri::http::{header, Request, Response, StatusCode};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, UriSchemeResponder};
 
 use crate::db::Database;
+use crate::models::StreamInfo;
+use crate::ytmusic::YtMusicService;
 
-pub fn handle_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+const ACTIVATION_WINDOW_MS: i64 = 4_500;
+const INITIAL_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
+pub fn handle_media_request_async(
+    app: AppHandle,
+    request: Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    tauri::async_runtime::spawn(async move {
+        let response = dispatch_media_request(&app, request).await;
+        responder.respond(response);
+    });
+}
+
+async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let uri = request.uri().to_string();
     let Ok(parsed) = url::Url::parse(&uri) else {
         return json_response(StatusCode::BAD_REQUEST, r#"{"error":"invalid uri"}"#);
@@ -18,22 +37,64 @@ pub fn handle_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> Respo
         return json_response(StatusCode::OK, r#"{"ok":true,"scheme":"neiro-media"}"#);
     }
 
-    if host != "local" {
-        return json_response(StatusCode::NOT_FOUND, r#"{"error":"unknown media host"}"#);
+    let range_header = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    if host == "local" {
+        let id = parsed.path().trim_start_matches('/');
+        if id.is_empty() {
+            return json_response(StatusCode::BAD_REQUEST, r#"{"error":"missing track id"}"#);
+        }
+        let Some(db) = app.try_state::<Database>() else {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":"db unavailable"}"#,
+            );
+        };
+        let path = match db.resolve_media_path(id) {
+            Ok(Some(p)) => p,
+            Ok(None) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"media not found"}"#),
+            Err(e) => {
+                return json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!(r#"{{"error":"{}"}}"#, e),
+                )
+            }
+        };
+        return serve_file_with_range(&path, range_header.as_deref());
     }
 
-    let id = parsed.path().trim_start_matches('/');
-    if id.is_empty() {
-        return json_response(StatusCode::BAD_REQUEST, r#"{"error":"missing track id"}"#);
+    if host == "stream" {
+        let video_id = parsed.path().trim_start_matches('/').to_string();
+        return serve_remote_stream(app, &video_id, range_header.as_deref()).await;
     }
 
+    json_response(StatusCode::NOT_FOUND, r#"{"error":"unknown media host"}"#)
+}
+
+async fn serve_remote_stream(
+    app: &AppHandle,
+    video_id: &str,
+    range_header: Option<&str>,
+) -> Response<Vec<u8>> {
     let Some(db) = app.try_state::<Database>() else {
-        return json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"db unavailable"}"#);
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"error":"db unavailable"}"#,
+        );
+    };
+    let Some(ytm) = app.try_state::<YtMusicService>() else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"error":"ytmusic service unavailable"}"#,
+        );
     };
 
-    let path = match db.resolve_media_path(id) {
-        Ok(Some(p)) => p,
-        Ok(None) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"media not found"}"#),
+    let settings = match db.get_settings() {
+        Ok(s) => s,
         Err(e) => {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -42,12 +103,132 @@ pub fn handle_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> Respo
         }
     };
 
-    let range_header = request
-        .headers()
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok());
+    let mut info = match ytm.resolve_stream(video_id, &settings, &db).await {
+        Ok(s) => s,
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_GATEWAY,
+                &format!(r#"{{"error":"{}"}}"#, e),
+            )
+        }
+    };
 
-    serve_file_with_range(&path, range_header)
+    let upstream_range = compute_upstream_range(range_header);
+    let mut resp = match fetch_upstream_range(&ytm, &info, &upstream_range).await {
+        Ok(r) => r,
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_GATEWAY,
+                &format!(r#"{{"error":"{}"}}"#, e),
+            )
+        }
+    };
+
+    // Retry freshly-issued URLs during YouTube's 1-4.5s activation window
+    while resp.status() == reqwest::StatusCode::FORBIDDEN
+        && Utc::now().timestamp_millis() - info.issued_at_ms < ACTIVATION_WINDOW_MS
+    {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        match fetch_upstream_range(&ytm, &info, &upstream_range).await {
+            Ok(r) => resp = r,
+            Err(_) => break,
+        }
+    }
+
+    // If cached stream URL expired or went stale (>60s old) and returned 403, refresh once
+    if resp.status() == reqwest::StatusCode::FORBIDDEN
+        && Utc::now().timestamp_millis() - info.issued_at_ms > 60_000
+    {
+        ytm.invalidate_stream(video_id).await;
+        if let Ok(fresh) = ytm.resolve_stream(video_id, &settings, &db).await {
+            info = fresh;
+            if let Ok(r) = fetch_upstream_range(&ytm, &info, &upstream_range).await {
+                resp = r;
+            }
+        }
+    }
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| info.mime.clone());
+    let content_range = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let bytes = match resp.bytes().await {
+        Ok(b) => b.to_vec(),
+        Err(e) => {
+            return json_response(
+                StatusCode::BAD_GATEWAY,
+                &format!(r#"{{"error":"upstream body failed: {}"}}"#, e),
+            )
+        }
+    };
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "content-length, content-range, accept-ranges",
+        );
+
+    if let Some(cr) = content_range {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+
+    builder.body(bytes).unwrap_or_else(|_| {
+        json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"error":"response build"}"#,
+        )
+    })
+}
+
+async fn fetch_upstream_range(
+    ytm: &YtMusicService,
+    info: &StreamInfo,
+    range: &str,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut req = ytm.client.http.get(&info.url).header("Range", range);
+    for (k, v) in &info.headers {
+        if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
+            req = req.header(k, v);
+        }
+    }
+    req.send().await
+}
+
+fn compute_upstream_range(range_header: Option<&str>) -> String {
+    let Some(hdr) = range_header else {
+        return format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
+    };
+    let Some(spec) = hdr.strip_prefix("bytes=") else {
+        return format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
+    };
+    let Some((a, b)) = spec.split_once('-') else {
+        return format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
+    };
+    let start = a.trim().parse::<u64>().unwrap_or(0);
+    if b.trim().is_empty() {
+        return format!("bytes={}-{}", start, start + INITIAL_CHUNK_BYTES - 1);
+    }
+    if let Ok(end) = b.trim().parse::<u64>() {
+        let capped_end = end.min(start.saturating_add(MAX_CHUNK_BYTES - 1));
+        if capped_end >= start {
+            return format!("bytes={}-{}", start, capped_end);
+        }
+    }
+    format!("bytes={}-{}", start, start + INITIAL_CHUNK_BYTES - 1)
 }
 
 fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Vec<u8>> {
@@ -58,18 +239,25 @@ fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Ve
 
     let size = match file.metadata() {
         Ok(m) => m.len(),
-        Err(_) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"stat failed"}"#),
+        Err(_) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":"stat failed"}"#,
+            )
+        }
     };
 
     let mime = guess_mime(path);
 
     if let Some((start, end)) = range_header.and_then(|h| parse_range(h, size)) {
-        // Cap single range chunk at 4 MiB so seeking and initial buffering remain snappy and bounded in RAM.
-        let capped_end = end.min(start.saturating_add(4 * 1024 * 1024 - 1));
+        let capped_end = end.min(start.saturating_add(MAX_CHUNK_BYTES - 1));
         let len = (capped_end - start + 1) as usize;
         let mut buf = vec![0u8; len];
         if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"read failed"}"#);
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":"read failed"}"#,
+            );
         }
 
         Response::builder()
@@ -82,12 +270,24 @@ fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Ve
                 format!("bytes {}-{}/{}", start, capped_end, size),
             )
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "content-length, content-range, accept-ranges",
+            )
             .body(buf)
-            .unwrap_or_else(|_| json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"response build"}"#))
+            .unwrap_or_else(|_| {
+                json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    r#"{"error":"response build"}"#,
+                )
+            })
     } else {
         let mut buf = Vec::with_capacity(size.min(16 * 1024 * 1024) as usize);
         if file.read_to_end(&mut buf).is_err() {
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"read failed"}"#);
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":"read failed"}"#,
+            );
         }
 
         Response::builder()
@@ -96,8 +296,17 @@ fn serve_file_with_range(path: &Path, range_header: Option<&str>) -> Response<Ve
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, buf.len().to_string())
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "content-length, content-range, accept-ranges",
+            )
             .body(buf)
-            .unwrap_or_else(|_| json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"response build"}"#))
+            .unwrap_or_else(|_| {
+                json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    r#"{"error":"response build"}"#,
+                )
+            })
     }
 }
 

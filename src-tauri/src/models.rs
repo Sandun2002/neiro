@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,4 +235,134 @@ pub struct AppInfo {
 pub struct LibrarySearchResult {
     pub tracks: Vec<Track>,
     pub playlists: Vec<PlaylistSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtmCookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+    pub expires: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSummary {
+    pub id: String,
+    pub title: String,
+    pub artists: Vec<ArtistRef>,
+    pub year: Option<String>,
+    pub cover_url: Option<String>,
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistSummary {
+    pub id: String,
+    pub name: String,
+    pub subscribers: Option<String>,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePlaylistSummary {
+    pub id: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub track_count: Option<String>,
+    pub cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ShelfItem {
+    Track { track: Track },
+    Album { album: AlbumSummary },
+    Artist { artist: ArtistSummary },
+    Playlist { playlist: RemotePlaylistSummary },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeShelf {
+    pub title: String,
+    pub items: Vec<ShelfItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub tracks: Vec<Track>,
+    pub albums: Vec<AlbumSummary>,
+    pub artists: Vec<ArtistSummary>,
+    pub playlists: Vec<RemotePlaylistSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumDetail {
+    pub id: String,
+    pub title: String,
+    pub artists: Vec<ArtistRef>,
+    pub year: Option<String>,
+    pub description: Option<String>,
+    pub cover_url: Option<String>,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtistDetail {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub subscribers: Option<String>,
+    pub cover_url: Option<String>,
+    pub top_songs: Vec<Track>,
+    pub albums: Vec<AlbumSummary>,
+    pub singles: Vec<AlbumSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePlaylistDetail {
+    pub id: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub cover_url: Option<String>,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamInfo {
+    pub video_id: String,
+    pub url: String,
+    pub mime: String,
+    pub bitrate_kbps: Option<u32>,
+    pub codec: Option<String>,
+    pub format_id: Option<String>,
+    pub is_premium_stream: bool,
+    pub duration_ms: Option<i64>,
+    pub expires_at_ms: i64,
+    pub issued_at_ms: i64,
+    pub headers: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamMeta {
+    pub video_id: String,
+    pub stream_url: String,
+    pub mime: String,
+    pub bitrate_kbps: Option<u32>,
+    pub codec: Option<String>,
+    pub format_id: Option<String>,
+    pub is_premium_stream: bool,
+    pub duration_ms: Option<i64>,
 }

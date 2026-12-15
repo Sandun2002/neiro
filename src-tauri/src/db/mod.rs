@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AppSettings, HistoryEntry, LibrarySearchResult, PlaylistDetail, PlaylistSummary, Track,
-    WindowBounds, YtmAccountStatus,
+    WindowBounds, YtmAccountStatus, YtmCookie,
 };
 
 const MIGRATION_1: &str = r#"
@@ -148,7 +148,15 @@ CREATE TABLE IF NOT EXISTS ytm_account (
 );
 "#;
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1)];
+const MIGRATION_2: &str = r#"
+CREATE TABLE IF NOT EXISTS ytm_cookies (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    cookies_json TEXT NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+"#;
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_1), (2, MIGRATION_2)];
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -856,9 +864,65 @@ impl Database {
         Ok(row.unwrap_or_default())
     }
 
+    pub fn save_ytm_account(&self, status: &YtmAccountStatus) -> AppResult<YtmAccountStatus> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO ytm_account (id, signed_in, display_name, handle, email, avatar_url, is_premium, channel_id, data_sync_id, updated_at)
+             VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                signed_in = excluded.signed_in,
+                display_name = excluded.display_name,
+                handle = excluded.handle,
+                email = excluded.email,
+                avatar_url = excluded.avatar_url,
+                is_premium = excluded.is_premium,
+                channel_id = excluded.channel_id,
+                data_sync_id = excluded.data_sync_id,
+                updated_at = excluded.updated_at",
+            params![
+                if status.signed_in { 1 } else { 0 },
+                status.display_name.as_deref(),
+                status.handle.as_deref(),
+                status.email.as_deref(),
+                status.avatar_url.as_deref(),
+                if status.is_premium { 1 } else { 0 },
+                status.channel_id.as_deref(),
+                status.data_sync_id.as_deref(),
+                Utc::now().timestamp_millis(),
+            ],
+        )?;
+        Ok(status.clone())
+    }
+
+    pub fn save_ytm_cookies(&self, cookies: &[YtmCookie]) -> AppResult<()> {
+        let conn = self.lock()?;
+        let json = serde_json::to_string(cookies)?;
+        conn.execute(
+            "INSERT INTO ytm_cookies (id, cookies_json, updated_at)
+             VALUES (1, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET cookies_json = excluded.cookies_json, updated_at = excluded.updated_at",
+            params![json, Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_ytm_cookies(&self) -> AppResult<Vec<YtmCookie>> {
+        let conn = self.lock()?;
+        let json: Option<String> = conn
+            .query_row("SELECT cookies_json FROM ytm_cookies WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        match json {
+            Some(s) => Ok(serde_json::from_str::<Vec<YtmCookie>>(&s).unwrap_or_default()),
+            None => Ok(Vec::new()),
+        }
+    }
+
     pub fn clear_ytm_account(&self) -> AppResult<YtmAccountStatus> {
         let conn = self.lock()?;
         conn.execute("DELETE FROM ytm_account WHERE id = 1", [])?;
+        conn.execute("DELETE FROM ytm_cookies WHERE id = 1", [])?;
         Ok(YtmAccountStatus::default())
     }
 }
@@ -961,5 +1025,43 @@ mod tests {
 
         assert!(!db.toggle_like(&track).unwrap());
         assert!(db.get_liked_ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ytm_account_and_cookies_lifecycle() {
+        let db = Database::open_in_memory().expect("open db");
+        assert!(!db.get_ytm_account_status().unwrap().signed_in);
+        assert!(db.get_ytm_cookies().unwrap().is_empty());
+
+        let status = YtmAccountStatus {
+            signed_in: true,
+            display_name: Some("Alex".into()),
+            handle: Some("@alex".into()),
+            email: None,
+            avatar_url: Some("https://example.com/av.jpg".into()),
+            is_premium: true,
+            channel_id: Some("UC123".into()),
+            data_sync_id: None,
+        };
+        db.save_ytm_account(&status).unwrap();
+        db.save_ytm_cookies(&[YtmCookie {
+            name: "__Secure-3PAPISID".into(),
+            value: "secret-hash".into(),
+            domain: ".youtube.com".into(),
+            path: "/".into(),
+            secure: true,
+            expires: None,
+        }])
+        .unwrap();
+
+        let loaded = db.get_ytm_account_status().unwrap();
+        assert!(loaded.signed_in);
+        assert!(loaded.is_premium);
+        assert_eq!(loaded.display_name.as_deref(), Some("Alex"));
+        assert_eq!(db.get_ytm_cookies().unwrap().len(), 1);
+
+        let cleared = db.clear_ytm_account().unwrap();
+        assert!(!cleared.signed_in);
+        assert!(db.get_ytm_cookies().unwrap().is_empty());
     }
 }

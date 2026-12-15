@@ -1,13 +1,15 @@
 use serde_json::{Map, Value};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::models::{
-    AppInfo, AppSettings, HistoryEntry, LibrarySearchResult, PlaylistDetail, PlaylistSummary,
-    Track, WindowRuntimeState, YtmAccountStatus,
+    AlbumDetail, AppInfo, AppSettings, ArtistDetail, HistoryEntry, HomeShelf, LibrarySearchResult,
+    PlaylistDetail, PlaylistSummary, RemotePlaylistDetail, SearchResults, StreamMeta, Track,
+    WindowRuntimeState, YtmAccountStatus,
 };
 use crate::window::{self, WindowManager};
+use crate::ytmusic::{auth, signin, YtMusicService};
 
 pub fn suggested_performance_mode(threads: usize) -> String {
     if threads <= 4 {
@@ -132,8 +134,32 @@ pub fn library_liked(db: State<'_, Database>) -> AppResult<Vec<Track>> {
 }
 
 #[tauri::command]
-pub fn library_toggle_like(db: State<'_, Database>, track: Track) -> AppResult<bool> {
-    db.toggle_like(&track)
+pub fn library_toggle_like(
+    app: AppHandle,
+    db: State<'_, Database>,
+    track: Track,
+) -> AppResult<bool> {
+    let liked = db.toggle_like(&track)?;
+    if track.provider == "ytmusic" && !track.provider_id.is_empty() {
+        let should_sync = db
+            .get_settings()
+            .map(|s| s.ytm_sync_likes)
+            .unwrap_or(false)
+            && db
+                .get_ytm_account_status()
+                .map(|a| a.signed_in)
+                .unwrap_or(false);
+        if should_sync {
+            let video_id = track.provider_id.clone();
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let db_state = app_clone.state::<Database>();
+                let ytm_state = app_clone.state::<YtMusicService>();
+                let _ = ytm_state.set_like(&db_state, &video_id, liked).await;
+            });
+        }
+    }
+    Ok(liked)
 }
 
 #[tauri::command]
@@ -162,11 +188,146 @@ pub fn library_search(db: State<'_, Database>, query: String) -> AppResult<Libra
 }
 
 #[tauri::command]
+pub async fn provider_home(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+) -> AppResult<Vec<HomeShelf>> {
+    ytm.home(&db).await
+}
+
+#[tauri::command]
+pub async fn provider_search(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    query: String,
+    filter: Option<String>,
+) -> AppResult<SearchResults> {
+    ytm.search(&db, &query, filter.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn provider_suggest(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    query: String,
+) -> AppResult<Vec<String>> {
+    ytm.suggest(&db, &query).await
+}
+
+#[tauri::command]
+pub async fn provider_album(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    browse_id: String,
+) -> AppResult<AlbumDetail> {
+    ytm.album(&db, &browse_id).await
+}
+
+#[tauri::command]
+pub async fn provider_artist(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    browse_id: String,
+) -> AppResult<ArtistDetail> {
+    ytm.artist(&db, &browse_id).await
+}
+
+#[tauri::command]
+pub async fn provider_playlist(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    browse_id: String,
+) -> AppResult<RemotePlaylistDetail> {
+    ytm.playlist(&db, &browse_id).await
+}
+
+#[tauri::command]
+pub async fn provider_radio(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    video_id: String,
+) -> AppResult<Vec<Track>> {
+    ytm.radio(&db, &video_id).await
+}
+
+#[tauri::command]
+pub async fn player_resolve_stream(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    video_id: String,
+) -> AppResult<StreamMeta> {
+    let settings = db.get_settings()?;
+    let info = ytm.resolve_stream(&video_id, &settings, &db).await?;
+    Ok(StreamMeta {
+        video_id: info.video_id.clone(),
+        stream_url: format!("neiro-media://stream/{}", info.video_id),
+        mime: info.mime,
+        bitrate_kbps: info.bitrate_kbps,
+        codec: info.codec,
+        format_id: info.format_id,
+        is_premium_stream: info.is_premium_stream,
+        duration_ms: info.duration_ms,
+    })
+}
+
+#[tauri::command]
+pub async fn player_warm_stream(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    video_id: String,
+) -> AppResult<()> {
+    let settings = db.get_settings()?;
+    let _ = ytm.resolve_stream(&video_id, &settings, &db).await?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn ytm_account_status(db: State<'_, Database>) -> AppResult<YtmAccountStatus> {
     db.get_ytm_account_status()
 }
 
 #[tauri::command]
-pub fn ytm_account_disconnect(db: State<'_, Database>) -> AppResult<YtmAccountStatus> {
-    db.clear_ytm_account()
+pub fn ytm_open_signin(app: AppHandle) -> AppResult<()> {
+    signin::open_signin_window(&app)
+}
+
+#[tauri::command]
+pub async fn ytm_finish_signin(app: AppHandle) -> AppResult<YtmAccountStatus> {
+    signin::capture_and_finish_signin(&app).await
+}
+
+#[tauri::command]
+pub async fn ytm_import_cookies(
+    app: AppHandle,
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    raw_text: String,
+) -> AppResult<YtmAccountStatus> {
+    let cookies = auth::parse_cookies_input(&raw_text);
+    let status = ytm.verify_and_save_cookies(&db, cookies).await?;
+    let _ = app.emit("neiro:ytm-account", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn ytm_refresh_account(
+    app: AppHandle,
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+) -> AppResult<YtmAccountStatus> {
+    let status = ytm.refresh_account(&db).await?;
+    let _ = app.emit("neiro:ytm-account", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn ytm_account_disconnect(
+    app: AppHandle,
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+) -> AppResult<YtmAccountStatus> {
+    ytm.stream_cache.clear().await;
+    let status = db.clear_ytm_account()?;
+    let _ = app.emit("neiro:ytm-account", &status);
+    Ok(status)
 }

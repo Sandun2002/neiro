@@ -1,0 +1,1106 @@
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use regex::Regex;
+use reqwest::Client;
+use serde_json::{json, Value};
+
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    AlbumDetail, AlbumRef, AlbumSummary, ArtistDetail, ArtistRef, ArtistSummary, HomeShelf,
+    RemotePlaylistDetail, RemotePlaylistSummary, SearchResults, ShelfItem, Track,
+    YtmAccountStatus, YtmCookie,
+};
+use crate::ytmusic::auth::{compute_sapisidhash, cookie_header, is_signed_in_cookies, ORIGIN};
+
+const INNERTUBE_BASE: &str = "https://music.youtube.com/youtubei/v1";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+
+pub struct InnerTubeClient {
+    pub http: Client,
+}
+
+impl InnerTubeClient {
+    pub fn new() -> Self {
+        let http = Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self { http }
+    }
+
+    fn base_context() -> Value {
+        json!({
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20251201.03.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        })
+    }
+
+    pub async fn post(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+        cookies: &[YtmCookie],
+        account: Option<&YtmAccountStatus>,
+    ) -> AppResult<Value> {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("context".to_string(), Self::base_context());
+        }
+
+        let url = format!("{INNERTUBE_BASE}/{endpoint}?prettyPrint=false");
+        let mut req = self
+            .http
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Origin", ORIGIN)
+            .header("Referer", format!("{ORIGIN}/"))
+            .header("X-Origin", ORIGIN)
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20251201.03.00");
+
+        if is_signed_in_cookies(cookies) {
+            req = req
+                .header("Cookie", cookie_header(cookies))
+                .header("X-Goog-AuthUser", "0");
+            if let Some(auth_header) = compute_sapisidhash(cookies, ORIGIN) {
+                req = req.header("Authorization", auth_header);
+            }
+            if let Some(acc) = account {
+                if let Some(ref page_id) = acc.channel_id {
+                    if !page_id.is_empty() {
+                        req = req.header("X-Goog-PageId", page_id);
+                    }
+                }
+            }
+        }
+
+        let resp = req
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("InnerTube request failed: {e}")))?;
+
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| AppError::Internal(format!("InnerTube read failed: {e}")))?;
+
+        if !status.is_success() {
+            return Err(AppError::Internal(format!(
+                "InnerTube {endpoint} returned HTTP {status}"
+            )));
+        }
+
+        serde_json::from_str::<Value>(&text).map_err(AppError::from)
+    }
+
+    pub async fn fetch_account_info(&self, cookies: &[YtmCookie]) -> AppResult<YtmAccountStatus> {
+        let data = self
+            .post("account/account_menu", json!({}), cookies, None)
+            .await?;
+
+        let mut display_name: Option<String> = None;
+        let mut handle: Option<String> = None;
+        let mut email: Option<String> = None;
+        let mut avatar_url: Option<String> = None;
+        let mut channel_id: Option<String> = None;
+
+        if let Some(header) = find_first_object(&data, "activeAccountHeaderRenderer") {
+            display_name = runs_text(&header["accountName"]);
+            handle = runs_text(&header["channelHandle"]);
+            email = runs_text(&header["email"]);
+            avatar_url = best_thumbnail(&header["accountPhoto"], 256);
+            channel_id = header["manageAccountTitle"]["runs"][0]["navigationEndpoint"]
+                ["browseEndpoint"]["browseId"]
+                .as_str()
+                .map(|s| s.to_string());
+        }
+
+        if display_name.is_none() && handle.is_none() && email.is_none() {
+            return Err(AppError::InvalidInput(
+                "YouTube Music rejected the session cookies (sign-in expired or invalid)".into(),
+            ));
+        }
+
+        let raw_lower = data.to_string().to_ascii_lowercase();
+        let is_premium = raw_lower.contains("music premium")
+            || raw_lower.contains("youtube premium")
+            || raw_lower.contains("paid_memberships")
+            || raw_lower.contains("manage membership")
+            || raw_lower.contains("premium benefits");
+
+        Ok(YtmAccountStatus {
+            signed_in: true,
+            display_name,
+            handle,
+            email,
+            avatar_url,
+            is_premium,
+            channel_id,
+            data_sync_id: None,
+        })
+    }
+
+    pub async fn fetch_home(
+        &self,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<Vec<HomeShelf>> {
+        let data = self
+            .post(
+                "browse",
+                json!({ "browseId": "FEmusic_home" }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+        Ok(parse_home_shelves(&data))
+    }
+
+    pub async fn search(
+        &self,
+        query: &str,
+        filter: Option<&str>,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<SearchResults> {
+        let clean = query.trim();
+        if clean.is_empty() {
+            return Ok(SearchResults::default());
+        }
+
+        let params = match filter.unwrap_or("all") {
+            "songs" => Some("EgWKAQIIAWoKEAMQBBAJEAoQBQ=="),
+            "albums" => Some("EgWKAQIYAWoKEAMQBBAJEAoQBQ=="),
+            "artists" => Some("EgWKAQIgAWoKEAMQBBAJEAoQBQ=="),
+            "playlists" => Some("EgeKAQQoAEABagoQAxAEEAkQChAF"),
+            _ => None,
+        };
+
+        let mut body = json!({ "query": clean });
+        if let Some(p) = params {
+            body["params"] = json!(p);
+        }
+
+        let data = self.post("search", body, cookies, Some(account)).await?;
+        Ok(parse_search_results(&data))
+    }
+
+    pub async fn suggest(
+        &self,
+        query: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<Vec<String>> {
+        let clean = query.trim();
+        if clean.is_empty() {
+            return Ok(Vec::new());
+        }
+        let data = self
+            .post(
+                "music/get_search_suggestions",
+                json!({ "input": clean }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+
+        let mut out = Vec::new();
+        let mut nodes = Vec::new();
+        collect_objects(&data, "searchSuggestionRenderer", &mut nodes);
+        for node in nodes {
+            if let Some(text) = runs_text(&node["suggestion"]) {
+                if !text.is_empty() && !out.contains(&text) {
+                    out.push(text);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn fetch_album(
+        &self,
+        browse_id: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<AlbumDetail> {
+        let data = self
+            .post(
+                "browse",
+                json!({ "browseId": browse_id }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+        Ok(parse_album_detail(browse_id, &data))
+    }
+
+    pub async fn fetch_artist(
+        &self,
+        browse_id: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<ArtistDetail> {
+        let data = self
+            .post(
+                "browse",
+                json!({ "browseId": browse_id }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+        Ok(parse_artist_detail(browse_id, &data))
+    }
+
+    pub async fn fetch_playlist(
+        &self,
+        browse_id: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<RemotePlaylistDetail> {
+        let normalized_id = if browse_id.starts_with("VL")
+            || browse_id == "LM"
+            || browse_id.starts_with("FEmusic_")
+        {
+            browse_id.to_string()
+        } else {
+            format!("VL{browse_id}")
+        };
+
+        let data = self
+            .post(
+                "browse",
+                json!({ "browseId": normalized_id }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+        Ok(parse_playlist_detail(&normalized_id, &data))
+    }
+
+    pub async fn fetch_radio(
+        &self,
+        video_id: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<Vec<Track>> {
+        let data = self
+            .post(
+                "next",
+                json!({
+                    "videoId": video_id,
+                    "playlistId": format!("RDAMVM{video_id}"),
+                    "isAudioOnly": true
+                }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+        Ok(parse_radio_tracks(&data))
+    }
+
+    pub async fn set_like_status(
+        &self,
+        video_id: &str,
+        liked: bool,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<()> {
+        let endpoint = if liked { "like/like" } else { "like/removelike" };
+        self.post(
+            endpoint,
+            json!({ "target": { "videoId": video_id } }),
+            cookies,
+            Some(account),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+fn size_suffix_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"=w\d+-h\d+[^&\s]*").expect("valid regex"))
+}
+
+pub fn best_thumbnail(val: &Value, target_size: u32) -> Option<String> {
+    let arr = val
+        .as_array()
+        .or_else(|| val["thumbnails"].as_array())
+        .or_else(|| val["musicThumbnailRenderer"]["thumbnail"]["thumbnails"].as_array())
+        .or_else(|| val["thumbnail"]["thumbnails"].as_array())?;
+
+    let best = arr.iter().max_by_key(|t| {
+        let w = t["width"].as_u64().unwrap_or(0);
+        let h = t["height"].as_u64().unwrap_or(0);
+        w * h
+    })?;
+
+    let url = best["url"].as_str()?.trim();
+    if url.is_empty() {
+        return None;
+    }
+
+    if url.contains("googleusercontent.com") || url.contains("ggpht.com") {
+        let replaced = size_suffix_regex()
+            .replace(url, format!("=w{target_size}-h{target_size}-l90-rj"))
+            .into_owned();
+        Some(replaced)
+    } else {
+        Some(url.to_string())
+    }
+}
+
+pub fn runs_text(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let t = s.trim();
+        return if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        };
+    }
+    if let Some(s) = val["simpleText"].as_str() {
+        let t = s.trim();
+        return if t.is_empty() {
+            None
+        } else {
+            Some(t.to_string())
+        };
+    }
+    let runs = val["runs"].as_array()?;
+    let joined: String = runs
+        .iter()
+        .filter_map(|r| r["text"].as_str())
+        .collect();
+    let t = joined.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+pub fn parse_duration_ms(text: &str) -> Option<i64> {
+    let clean = text.trim();
+    let parts: Vec<&str> = clean.split(':').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let mut total_secs: i64 = 0;
+    for part in parts {
+        let n = part.trim().parse::<i64>().ok()?;
+        if n < 0 {
+            return None;
+        }
+        total_secs = total_secs * 60 + n;
+    }
+    Some(total_secs * 1000)
+}
+
+fn find_first_object<'a>(val: &'a Value, key: &str) -> Option<&'a Value> {
+    match val {
+        Value::Object(map) => {
+            if let Some(found) = map.get(key) {
+                return Some(found);
+            }
+            for v in map.values() {
+                if let Some(found) = find_first_object(v, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(found) = find_first_object(v, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn collect_objects<'a>(val: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(found) = map.get(key) {
+                out.push(found);
+            }
+            for v in map.values() {
+                collect_objects(v, key, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_objects(v, key, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_artists_from_runs(runs: &[Value]) -> (Vec<ArtistRef>, Option<AlbumRef>, Option<String>) {
+    let mut artists = Vec::new();
+    let mut album: Option<AlbumRef> = None;
+    let mut year: Option<String> = None;
+
+    for run in runs {
+        let text = run["text"].as_str().unwrap_or("").trim();
+        if text.is_empty() || text == "•" || text == "," || text == "&" || text == "·" {
+            continue;
+        }
+        let browse = &run["navigationEndpoint"]["browseEndpoint"];
+        if browse.is_object() {
+            let id = browse["browseId"].as_str().map(|s| s.to_string());
+            let page_type = browse["browseEndpointContextSupportedConfigs"]
+                ["browseEndpointContextMusicConfig"]["pageType"]
+                .as_str()
+                .unwrap_or("");
+            if page_type.contains("ALBUM") || id.as_deref().unwrap_or("").starts_with("MPREb_") {
+                if album.is_none() {
+                    album = Some(AlbumRef {
+                        id,
+                        name: text.to_string(),
+                    });
+                }
+            } else if page_type.contains("ARTIST") || id.as_deref().unwrap_or("").starts_with("UC") {
+                artists.push(ArtistRef {
+                    id,
+                    name: text.to_string(),
+                });
+            }
+        } else if text.len() == 4 && text.chars().all(|c| c.is_ascii_digit()) {
+            year = Some(text.to_string());
+        }
+    }
+
+    if artists.is_empty() {
+        // Fall back to plain-text runs before the first bullet/duration
+        for run in runs {
+            let text = run["text"].as_str().unwrap_or("").trim();
+            if text == "•" || text == "·" {
+                break;
+            }
+            if text.is_empty()
+                || text == ","
+                || text.eq_ignore_ascii_case("Song")
+                || text.eq_ignore_ascii_case("Video")
+                || text.eq_ignore_ascii_case("Single")
+                || text.eq_ignore_ascii_case("Album")
+                || text.eq_ignore_ascii_case("EP")
+            {
+                continue;
+            }
+            if parse_duration_ms(text).is_none()
+                && !(text.len() == 4 && text.chars().all(|c| c.is_ascii_digit()))
+            {
+                artists.push(ArtistRef {
+                    id: None,
+                    name: text.to_string(),
+                });
+                break;
+            }
+        }
+    }
+
+    (artists, album, year)
+}
+
+fn parse_responsive_track(
+    item: &Value,
+    fallback_album: Option<&AlbumRef>,
+    fallback_cover: Option<&str>,
+) -> Option<Track> {
+    let video_id = item["playlistItemData"]["videoId"]
+        .as_str()
+        .or_else(|| {
+            item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]
+                ["navigationEndpoint"]["watchEndpoint"]["videoId"]
+                .as_str()
+        })
+        .or_else(|| item["overlay"]["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]["playNavigationEndpoint"]["watchEndpoint"]["videoId"].as_str())?;
+
+    if video_id.is_empty() {
+        return None;
+    }
+
+    let title = runs_text(
+        &item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"],
+    )
+    .unwrap_or_else(|| "Untitled".to_string());
+
+    let mut subtitle_runs = Vec::new();
+    if let Some(cols) = item["flexColumns"].as_array() {
+        for col in cols.iter().skip(1) {
+            if let Some(runs) =
+                col["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array()
+            {
+                subtitle_runs.extend(runs.iter().cloned());
+            }
+        }
+    }
+
+    let (artists, parsed_album, _) = extract_artists_from_runs(&subtitle_runs);
+
+    let mut duration_ms = item["fixedColumns"]
+        .as_array()
+        .and_then(|cols| cols.first())
+        .and_then(|c| runs_text(&c["musicResponsiveListItemFixedColumnRenderer"]["text"]))
+        .and_then(|s| parse_duration_ms(&s));
+
+    if duration_ms.is_none() {
+        for run in subtitle_runs.iter().rev() {
+            if let Some(text) = run["text"].as_str() {
+                if let Some(ms) = parse_duration_ms(text) {
+                    duration_ms = Some(ms);
+                    break;
+                }
+            }
+        }
+    }
+
+    let cover_url = best_thumbnail(&item["thumbnail"], 544)
+        .or_else(|| fallback_cover.map(|s| s.to_string()))
+        .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
+
+    Some(Track {
+        id: video_id.to_string(),
+        provider: "ytmusic".to_string(),
+        provider_id: video_id.to_string(),
+        title,
+        artists,
+        album: parsed_album.or_else(|| fallback_album.cloned()),
+        duration_ms,
+        cover_url,
+        is_local: false,
+        local_path: None,
+    })
+}
+
+fn parse_two_row_item(item: &Value) -> Option<ShelfItem> {
+    let title = runs_text(&item["title"])?;
+    let cover_url = best_thumbnail(&item["thumbnailRenderer"], 544);
+    let nav = &item["navigationEndpoint"];
+    let subtitle_runs = item["subtitle"]["runs"].as_array().cloned().unwrap_or_default();
+    let subtitle_text = runs_text(&item["subtitle"]);
+
+    if let Some(video_id) = nav["watchEndpoint"]["videoId"].as_str() {
+        let (artists, album, _) = extract_artists_from_runs(&subtitle_runs);
+        return Some(ShelfItem::Track {
+            track: Track {
+                id: video_id.to_string(),
+                provider: "ytmusic".to_string(),
+                provider_id: video_id.to_string(),
+                title,
+                artists,
+                album,
+                duration_ms: None,
+                cover_url: cover_url
+                    .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"))),
+                is_local: false,
+                local_path: None,
+            },
+        });
+    }
+
+    let browse_id = nav["browseEndpoint"]["browseId"].as_str()?;
+    let page_type = nav["browseEndpoint"]["browseEndpointContextSupportedConfigs"]
+        ["browseEndpointContextMusicConfig"]["pageType"]
+        .as_str()
+        .unwrap_or("");
+
+    if page_type.contains("ARTIST") || browse_id.starts_with("UC") {
+        return Some(ShelfItem::Artist {
+            artist: ArtistSummary {
+                id: browse_id.to_string(),
+                name: title,
+                subscribers: subtitle_text,
+                cover_url,
+            },
+        });
+    }
+
+    if page_type.contains("PLAYLIST") || browse_id.starts_with("VL") || browse_id.starts_with("RDCLAK") {
+        return Some(ShelfItem::Playlist {
+            playlist: RemotePlaylistSummary {
+                id: browse_id.to_string(),
+                title,
+                author: subtitle_text,
+                track_count: None,
+                cover_url,
+            },
+        });
+    }
+
+    let (artists, _, year) = extract_artists_from_runs(&subtitle_runs);
+    Some(ShelfItem::Album {
+        album: AlbumSummary {
+            id: browse_id.to_string(),
+            title,
+            artists,
+            year,
+            cover_url,
+            kind: subtitle_runs
+                .first()
+                .and_then(|r| r["text"].as_str())
+                .map(|s| s.to_string()),
+        },
+    })
+}
+
+fn parse_responsive_shelf_item(item: &Value) -> Option<ShelfItem> {
+    if let Some(track) = parse_responsive_track(item, None, None) {
+        return Some(ShelfItem::Track { track });
+    }
+
+    let nav = &item["navigationEndpoint"];
+    let browse_id = nav["browseEndpoint"]["browseId"].as_str()?;
+    let page_type = nav["browseEndpoint"]["browseEndpointContextSupportedConfigs"]
+        ["browseEndpointContextMusicConfig"]["pageType"]
+        .as_str()
+        .unwrap_or("");
+
+    let title = runs_text(&item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"])?;
+    let cover_url = best_thumbnail(&item["thumbnail"], 544);
+    let subtitle_runs = item["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let subtitle_text = runs_text(&item["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
+
+    if page_type.contains("ARTIST") || browse_id.starts_with("UC") {
+        return Some(ShelfItem::Artist {
+            artist: ArtistSummary {
+                id: browse_id.to_string(),
+                name: title,
+                subscribers: subtitle_text,
+                cover_url,
+            },
+        });
+    }
+
+    if page_type.contains("PLAYLIST") || browse_id.starts_with("VL") || browse_id.starts_with("PL") {
+        return Some(ShelfItem::Playlist {
+            playlist: RemotePlaylistSummary {
+                id: browse_id.to_string(),
+                title,
+                author: subtitle_text,
+                track_count: None,
+                cover_url,
+            },
+        });
+    }
+
+    let (artists, _, year) = extract_artists_from_runs(&subtitle_runs);
+    Some(ShelfItem::Album {
+        album: AlbumSummary {
+            id: browse_id.to_string(),
+            title,
+            artists,
+            year,
+            cover_url,
+            kind: subtitle_runs
+                .first()
+                .and_then(|r| r["text"].as_str())
+                .map(|s| s.to_string()),
+        },
+    })
+}
+
+pub fn parse_home_shelves(data: &Value) -> Vec<HomeShelf> {
+    let mut shelves = Vec::new();
+    let mut carousels = Vec::new();
+    collect_objects(data, "musicCarouselShelfRenderer", &mut carousels);
+
+    for shelf in carousels {
+        let title = runs_text(
+            &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"],
+        )
+        .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let mut items = Vec::new();
+        if let Some(contents) = shelf["contents"].as_array() {
+            for entry in contents {
+                if let Some(two_row) = entry.get("musicTwoRowItemRenderer") {
+                    if let Some(parsed) = parse_two_row_item(two_row) {
+                        items.push(parsed);
+                    }
+                } else if let Some(resp) = entry.get("musicResponsiveListItemRenderer") {
+                    if let Some(parsed) = parse_responsive_shelf_item(resp) {
+                        items.push(parsed);
+                    }
+                }
+            }
+        }
+        if !items.is_empty() {
+            shelves.push(HomeShelf { title, items });
+        }
+    }
+
+    let mut flat_shelves = Vec::new();
+    collect_objects(data, "musicShelfRenderer", &mut flat_shelves);
+    for shelf in flat_shelves {
+        let title = runs_text(&shelf["title"]).unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let mut items = Vec::new();
+        if let Some(contents) = shelf["contents"].as_array() {
+            for entry in contents {
+                if let Some(resp) = entry.get("musicResponsiveListItemRenderer") {
+                    if let Some(parsed) = parse_responsive_shelf_item(resp) {
+                        items.push(parsed);
+                    }
+                }
+            }
+        }
+        if !items.is_empty() {
+            shelves.push(HomeShelf { title, items });
+        }
+    }
+
+    shelves
+}
+
+pub fn parse_search_results(data: &Value) -> SearchResults {
+    let mut results = SearchResults::default();
+    let mut shelves = Vec::new();
+    collect_objects(data, "musicShelfRenderer", &mut shelves);
+
+    for shelf in shelves {
+        let Some(contents) = shelf["contents"].as_array() else {
+            continue;
+        };
+        for entry in contents {
+            let Some(resp) = entry.get("musicResponsiveListItemRenderer") else {
+                continue;
+            };
+            if let Some(item) = parse_responsive_shelf_item(resp) {
+                match item {
+                    ShelfItem::Track { track } => {
+                        if !results.tracks.iter().any(|t| t.id == track.id) {
+                            results.tracks.push(track);
+                        }
+                    }
+                    ShelfItem::Album { album } => {
+                        if !results.albums.iter().any(|a| a.id == album.id) {
+                            results.albums.push(album);
+                        }
+                    }
+                    ShelfItem::Artist { artist } => {
+                        if !results.artists.iter().any(|a| a.id == artist.id) {
+                            results.artists.push(artist);
+                        }
+                    }
+                    ShelfItem::Playlist { playlist } => {
+                        if !results.playlists.iter().any(|p| p.id == playlist.id) {
+                            results.playlists.push(playlist);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    results
+}
+
+fn parse_album_detail(browse_id: &str, data: &Value) -> AlbumDetail {
+    let header = find_first_object(data, "musicResponsiveHeaderRenderer")
+        .or_else(|| find_first_object(data, "musicDetailHeaderRenderer"));
+
+    let title = header
+        .and_then(|h| runs_text(&h["title"]))
+        .unwrap_or_else(|| "Album".to_string());
+    let cover_url = header.and_then(|h| best_thumbnail(&h["thumbnail"], 800));
+    let description = header.and_then(|h| {
+        runs_text(&h["description"]["musicDescriptionShelfRenderer"]["description"])
+            .or_else(|| runs_text(&h["description"]))
+    });
+
+    let mut sub_runs = Vec::new();
+    if let Some(h) = header {
+        if let Some(runs) = h["straplineTextOne"]["runs"].as_array() {
+            sub_runs.extend(runs.iter().cloned());
+        }
+        if let Some(runs) = h["subtitle"]["runs"].as_array() {
+            sub_runs.extend(runs.iter().cloned());
+        }
+    }
+    let (artists, _, year) = extract_artists_from_runs(&sub_runs);
+
+    let album_ref = AlbumRef {
+        id: Some(browse_id.to_string()),
+        name: title.clone(),
+    };
+
+    let mut tracks = Vec::new();
+    let mut rows = Vec::new();
+    collect_objects(data, "musicResponsiveListItemRenderer", &mut rows);
+    for row in rows {
+        if let Some(mut trk) =
+            parse_responsive_track(row, Some(&album_ref), cover_url.as_deref())
+        {
+            if trk.artists.is_empty() {
+                trk.artists = artists.clone();
+            }
+            tracks.push(trk);
+        }
+    }
+
+    AlbumDetail {
+        id: browse_id.to_string(),
+        title,
+        artists,
+        year,
+        description,
+        cover_url,
+        tracks,
+    }
+}
+
+fn parse_artist_detail(browse_id: &str, data: &Value) -> ArtistDetail {
+    let header = find_first_object(data, "musicImmersiveHeaderRenderer")
+        .or_else(|| find_first_object(data, "musicVisualHeaderRenderer"));
+
+    let name = header
+        .and_then(|h| runs_text(&h["title"]))
+        .unwrap_or_else(|| "Artist".to_string());
+    let description = header.and_then(|h| runs_text(&h["description"]));
+    let cover_url = header.and_then(|h| best_thumbnail(&h["thumbnail"], 800));
+    let subscribers = header.and_then(|h| {
+        runs_text(&h["subscriptionButton"]["subscribeButtonRenderer"]["subscriberCountText"])
+    });
+
+    let mut top_songs = Vec::new();
+    let mut flat_shelves = Vec::new();
+    collect_objects(data, "musicShelfRenderer", &mut flat_shelves);
+    for shelf in flat_shelves {
+        if let Some(contents) = shelf["contents"].as_array() {
+            for entry in contents {
+                if let Some(resp) = entry.get("musicResponsiveListItemRenderer") {
+                    if let Some(trk) = parse_responsive_track(resp, None, None) {
+                        top_songs.push(trk);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut albums = Vec::new();
+    let mut singles = Vec::new();
+    let mut carousels = Vec::new();
+    collect_objects(data, "musicCarouselShelfRenderer", &mut carousels);
+    for shelf in carousels {
+        let title = runs_text(
+            &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"]["title"],
+        )
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+        let is_single = title.contains("single");
+        if let Some(contents) = shelf["contents"].as_array() {
+            for entry in contents {
+                if let Some(two_row) = entry.get("musicTwoRowItemRenderer") {
+                    if let Some(ShelfItem::Album { album }) = parse_two_row_item(two_row) {
+                        if is_single {
+                            singles.push(album);
+                        } else if title.contains("album") {
+                            albums.push(album);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ArtistDetail {
+        id: browse_id.to_string(),
+        name,
+        description,
+        subscribers,
+        cover_url,
+        top_songs,
+        albums,
+        singles,
+    }
+}
+
+fn parse_playlist_detail(browse_id: &str, data: &Value) -> RemotePlaylistDetail {
+    let header = find_first_object(data, "musicResponsiveHeaderRenderer")
+        .or_else(|| find_first_object(data, "musicDetailHeaderRenderer"));
+
+    let title = header
+        .and_then(|h| runs_text(&h["title"]))
+        .unwrap_or_else(|| "Playlist".to_string());
+    let author = header.and_then(|h| {
+        runs_text(&h["straplineTextOne"]).or_else(|| runs_text(&h["subtitle"]))
+    });
+    let description = header.and_then(|h| {
+        runs_text(&h["description"]["musicDescriptionShelfRenderer"]["description"])
+            .or_else(|| runs_text(&h["description"]))
+    });
+    let cover_url = header.and_then(|h| best_thumbnail(&h["thumbnail"], 800));
+
+    let mut tracks = Vec::new();
+    let mut rows = Vec::new();
+    collect_objects(data, "musicResponsiveListItemRenderer", &mut rows);
+    for row in rows {
+        if let Some(trk) = parse_responsive_track(row, None, cover_url.as_deref()) {
+            tracks.push(trk);
+        }
+    }
+
+    RemotePlaylistDetail {
+        id: browse_id.to_string(),
+        title,
+        author,
+        description,
+        cover_url,
+        tracks,
+    }
+}
+
+fn parse_radio_tracks(data: &Value) -> Vec<Track> {
+    let mut tracks = Vec::new();
+    let mut items = Vec::new();
+    collect_objects(data, "playlistPanelVideoRenderer", &mut items);
+
+    for item in items {
+        let Some(video_id) = item["videoId"].as_str() else {
+            continue;
+        };
+        let title = runs_text(&item["title"]).unwrap_or_else(|| "Untitled".to_string());
+        let runs = item["longBylineText"]["runs"]
+            .as_array()
+            .or_else(|| item["shortBylineText"]["runs"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let (artists, album, _) = extract_artists_from_runs(&runs);
+        let duration_ms = runs_text(&item["lengthText"]).and_then(|s| parse_duration_ms(&s));
+        let cover_url = best_thumbnail(&item["thumbnail"], 544)
+            .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")));
+
+        tracks.push(Track {
+            id: video_id.to_string(),
+            provider: "ytmusic".to_string(),
+            provider_id: video_id.to_string(),
+            title,
+            artists,
+            album,
+            duration_ms,
+            cover_url,
+            is_local: false,
+            local_path: None,
+        });
+    }
+
+    tracks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resizes_googleusercontent_thumbnails_and_parses_durations() {
+        let thumbs = json!({
+            "thumbnails": [
+                { "url": "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", "width": 120, "height": 120 },
+                { "url": "https://lh3.googleusercontent.com/abc=w226-h226-l90-rj", "width": 226, "height": 226 }
+            ]
+        });
+        let resized = best_thumbnail(&thumbs, 544).expect("resized url");
+        assert!(resized.contains("=w544-h544-l90-rj"));
+
+        assert_eq!(parse_duration_ms("3:45"), Some(225_000));
+        assert_eq!(parse_duration_ms("1:02:05"), Some(3_725_000));
+        assert_eq!(parse_duration_ms("bad"), None);
+    }
+
+    #[test]
+    fn parses_home_shelf_and_search_items() {
+        let sample = json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCarouselShelfRenderer": {
+                                            "header": {
+                                                "musicCarouselShelfBasicHeaderRenderer": {
+                                                    "title": { "runs": [{ "text": "Quick picks" }] }
+                                                }
+                                            },
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "playlistItemData": { "videoId": "dQw4w9WgXcQ" },
+                                                    "thumbnail": {
+                                                        "musicThumbnailRenderer": {
+                                                            "thumbnail": {
+                                                                "thumbnails": [{ "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "width": 480, "height": 360 }]
+                                                            }
+                                                        }
+                                                    },
+                                                    "flexColumns": [
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Midnight Signal" }] }
+                                                            }
+                                                        },
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": {
+                                                                    "runs": [
+                                                                        {
+                                                                            "text": "Kairo",
+                                                                            "navigationEndpoint": {
+                                                                                "browseEndpoint": { "browseId": "UC12345" }
+                                                                            }
+                                                                        },
+                                                                        { "text": " • " },
+                                                                        { "text": "3:32" }
+                                                                    ]
+                                                                }
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let shelves = parse_home_shelves(&sample);
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].title, "Quick picks");
+        assert_eq!(shelves[0].items.len(), 1);
+        match &shelves[0].items[0] {
+            ShelfItem::Track { track } => {
+                assert_eq!(track.id, "dQw4w9WgXcQ");
+                assert_eq!(track.title, "Midnight Signal");
+                assert_eq!(track.artists[0].name, "Kairo");
+                assert_eq!(track.duration_ms, Some(212_000));
+            }
+            other => panic!("expected track, got {other:?}"),
+        }
+    }
+}

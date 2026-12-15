@@ -4,18 +4,24 @@ mod error;
 mod media_protocol;
 mod models;
 mod window;
+mod ytmusic;
 
 use serde_json::{Map, Value};
 use tauri::{Manager, WindowEvent};
 
 use crate::db::Database;
 use crate::window::WindowManager;
+use crate::ytmusic::YtMusicService;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .register_uri_scheme_protocol("neiro-media", |ctx, request| {
-            media_protocol::handle_media_request(ctx.app_handle(), request)
+        .register_asynchronous_uri_scheme_protocol("neiro-media", |ctx, request, responder| {
+            media_protocol::handle_media_request_async(
+                ctx.app_handle().clone(),
+                request,
+                responder,
+            );
         })
         .setup(|app| {
             let app_data = app
@@ -40,6 +46,7 @@ pub fn run() {
             let saved_bounds = database.get_window_state()?;
             app.manage(database);
             app.manage(WindowManager::default());
+            app.manage(YtMusicService::new());
 
             if let Some(win) = app.get_webview_window("main") {
                 if let Some(ref bounds) = saved_bounds {
@@ -58,6 +65,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|win, event| {
+            if win.label() != "main" {
+                return;
+            }
             let app = win.app_handle();
             match event {
                 WindowEvent::Focused(focused) => {
@@ -128,7 +138,20 @@ pub fn run() {
             commands::library_record_play,
             commands::library_clear_history,
             commands::library_search,
+            commands::provider_home,
+            commands::provider_search,
+            commands::provider_suggest,
+            commands::provider_album,
+            commands::provider_artist,
+            commands::provider_playlist,
+            commands::provider_radio,
+            commands::player_resolve_stream,
+            commands::player_warm_stream,
             commands::ytm_account_status,
+            commands::ytm_open_signin,
+            commands::ytm_finish_signin,
+            commands::ytm_import_cookies,
+            commands::ytm_refresh_account,
             commands::ytm_account_disconnect,
         ])
         .run(tauri::generate_context!())
