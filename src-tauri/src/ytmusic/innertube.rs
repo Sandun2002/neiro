@@ -352,7 +352,44 @@ impl InnerTubeClient {
                 Some(account),
             )
             .await?;
-        Ok(parse_playlist_detail(&normalized_id, &data))
+
+        let mut detail = parse_playlist_detail(&normalized_id, &data);
+        let mut next_token = extract_continuation_token(&data);
+        let mut seen_tokens = std::collections::HashSet::new();
+        let mut page_count = 0usize;
+
+        while let Some(token) = next_token {
+            if page_count >= 30 || !seen_tokens.insert(token.clone()) {
+                break;
+            }
+            page_count += 1;
+
+            let Ok(page) = self
+                .post(
+                    "browse",
+                    json!({ "continuation": token }),
+                    cookies,
+                    Some(account),
+                )
+                .await
+            else {
+                break;
+            };
+
+            let mut rows = Vec::new();
+            collect_objects(&page, "musicResponsiveListItemRenderer", &mut rows);
+            for row in rows {
+                if let Some(trk) =
+                    parse_responsive_track(row, None, detail.cover_url.as_deref())
+                {
+                    detail.tracks.push(trk);
+                }
+            }
+
+            next_token = extract_continuation_token(&page);
+        }
+
+        Ok(detail)
     }
 
     pub async fn fetch_radio(
@@ -488,6 +525,22 @@ fn detect_premium_from_memberships_browse(data: &Value) -> bool {
     let has_premium_name =
         raw_lower.contains("music premium") || raw_lower.contains("youtube premium");
     has_active_signal || (has_premium_name && !has_upsell_only)
+}
+
+fn extract_continuation_token(data: &Value) -> Option<String> {
+    if let Some(token) = find_first_object(data, "nextContinuationData")
+        .and_then(|o| o["continuation"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(token.to_string());
+    }
+
+    find_first_object(data, "continuationItemRenderer")
+        .and_then(|o| o["continuationEndpoint"]["continuationCommand"]["token"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn size_suffix_regex() -> &'static Regex {
@@ -1329,5 +1382,40 @@ mod tests {
             }]
         });
         assert!(!detect_premium_from_memberships_browse(&browse_upsell));
+    }
+
+    #[test]
+    fn extracts_playlist_continuation_tokens() {
+        let legacy = json!({
+            "contents": {
+                "continuations": [{
+                    "nextContinuationData": { "continuation": "tok_legacy_123" }
+                }]
+            }
+        });
+        assert_eq!(
+            extract_continuation_token(&legacy).as_deref(),
+            Some("tok_legacy_123")
+        );
+
+        let modern = json!({
+            "onResponseReceivedActions": [{
+                "appendContinuationItemsAction": {
+                    "continuationItems": [{
+                        "continuationItemRenderer": {
+                            "continuationEndpoint": {
+                                "continuationCommand": { "token": "tok_modern_456" }
+                            }
+                        }
+                    }]
+                }
+            }]
+        });
+        assert_eq!(
+            extract_continuation_token(&modern).as_deref(),
+            Some("tok_modern_456")
+        );
+
+        assert_eq!(extract_continuation_token(&json!({})), None);
     }
 }

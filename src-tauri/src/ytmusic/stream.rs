@@ -250,10 +250,10 @@ async fn resolve_via_ytdlp(
     with_account: bool,
 ) -> AppResult<StreamInfo> {
     let fmt = match quality {
-        "best_premium" => "141/774/251/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
+        "best_premium" => "141/774/251/140/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
         "high" => "251/140/bestaudio[abr<=192][protocol=https]/bestaudio[protocol=https]/bestaudio",
         "normal" => "250/139/bestaudio[abr<=128][protocol=https]/bestaudio[protocol=https]/bestaudio",
-        _ => "141/774/251/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
+        _ => "141/774/251/140/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
     };
 
     let has_cookies = with_account && is_signed_in_cookies(cookies);
@@ -266,23 +266,38 @@ async fn resolve_via_ytdlp(
     let cookie_path = temp_cookies.as_ref().map(|c| c.path().to_path_buf());
 
     if let Some(ref ck_path) = cookie_path {
-        if let Ok(info) =
-            run_ytdlp(video_id, fmt, Some(ck_path), Some("youtube:player_client=web_music,tv"))
-                .await
+        if let Ok(info) = run_ytdlp(
+            video_id,
+            fmt,
+            Some(ck_path),
+            None,
+            "https://music.youtube.com/watch?v=",
+        )
+        .await
         {
             return Ok(info);
         }
-        if let Ok(info) =
-            run_ytdlp(video_id, fmt, Some(ck_path), Some("youtube:player_client=tv,mweb"))
-                .await
+        if let Ok(info) = run_ytdlp(
+            video_id,
+            fmt,
+            Some(ck_path),
+            Some("youtube:player_client=web_safari,web_music"),
+            "https://www.youtube.com/watch?v=",
+        )
+        .await
         {
             return Ok(info);
         }
-        // If YouTube challenges authenticated cookies without a PO token ("The page needs to be reloaded"),
-        // fall through to cookie-less yt-dlp so playback succeeds instead of failing.
     }
 
-    run_ytdlp(video_id, fmt, None, None).await
+    run_ytdlp(
+        video_id,
+        fmt,
+        None,
+        None,
+        "https://www.youtube.com/watch?v=",
+    )
+    .await
 }
 
 async fn run_ytdlp(
@@ -290,6 +305,7 @@ async fn run_ytdlp(
     fmt: &str,
     cookie_path: Option<&std::path::Path>,
     extractor_args: Option<&str>,
+    url_prefix: &str,
 ) -> AppResult<StreamInfo> {
     let mut cmd = Command::new("yt-dlp");
     #[cfg(target_os = "windows")]
@@ -310,7 +326,7 @@ async fn run_ytdlp(
         cmd.arg("--extractor-args").arg(ea);
     }
 
-    cmd.arg(format!("https://music.youtube.com/watch?v={video_id}"));
+    cmd.arg(format!("{url_prefix}{video_id}"));
 
     let output = cmd.output().await.map_err(|e| {
         AppError::Internal(format!(

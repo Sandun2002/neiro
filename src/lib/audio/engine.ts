@@ -46,16 +46,19 @@ export class AudioEngine {
   private panner: StereoPannerNode | null = null;
   private orbitOsc: OscillatorNode | null = null;
   private orbitDepth: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
   private normGain: GainNode | null = null;
   private gainNode: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private timeDomainBuf: Float32Array<ArrayBuffer> | null = null;
   private lastEffects: AudioEffects | null = null;
+  private dspEngaged = false;
   private normDb = 0;
 
   onTimeUpdate?: (info: AudioTimeUpdate) => void;
   onEnded?: () => void;
   onStateChange?: (playing: boolean) => void;
+  onBuffering?: (buffering: boolean) => void;
   onError?: (message: string) => void;
 
   constructor() {
@@ -75,13 +78,21 @@ export class AudioEngine {
         duration: Number.isFinite(this.audio.duration) ? this.audio.duration : 0,
       });
     });
+    this.audio.addEventListener("waiting", () => this.onBuffering?.(true));
+    this.audio.addEventListener("playing", () => this.onBuffering?.(false));
+    this.audio.addEventListener("canplay", () => this.onBuffering?.(false));
     this.audio.addEventListener("ended", () => {
+      this.onBuffering?.(false);
       this.onStateChange?.(false);
       this.onEnded?.();
     });
     this.audio.addEventListener("play", () => this.onStateChange?.(true));
-    this.audio.addEventListener("pause", () => this.onStateChange?.(false));
+    this.audio.addEventListener("pause", () => {
+      this.onBuffering?.(false);
+      this.onStateChange?.(false);
+    });
     this.audio.addEventListener("error", () => {
+      this.onBuffering?.(false);
       this.onStateChange?.(false);
       const err = this.audio.error;
       const msg = err?.message
@@ -91,6 +102,55 @@ export class AudioEngine {
           : "Unable to decode audio source";
       this.onError?.(msg);
     });
+  }
+
+  private isEffectsNeutral(effects: AudioEffects | null): boolean {
+    if (!effects || !effects.enabled) return true;
+    return (
+      effects.bass === 0 &&
+      effects.reverb === 0 &&
+      effects.spatial8d === 0 &&
+      effects.eq.every((g) => g === 0)
+    );
+  }
+
+  private rewireGraph(engageDsp: boolean): void {
+    if (!this.source || !this.normGain) return;
+    try {
+      this.source.disconnect();
+    } catch {
+      // ignore if not connected
+    }
+    try {
+      this.panner?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      this.limiter?.disconnect();
+    } catch {
+      // ignore
+    }
+
+    if (!engageDsp || !this.bassFilter || !this.dryGain || !this.convolver || !this.panner || !this.limiter) {
+      // True bit-clean bypass: source -> normGain -> gainNode -> analyser -> destination
+      this.source.connect(this.normGain);
+      this.dspEngaged = false;
+      return;
+    }
+
+    let node: AudioNode = this.source;
+    node.connect(this.bassFilter);
+    node = this.bassFilter;
+    for (const f of this.eqFilters) {
+      node.connect(f);
+      node = f;
+    }
+    node.connect(this.dryGain);
+    node.connect(this.convolver);
+    this.panner.connect(this.limiter);
+    this.limiter.connect(this.normGain);
+    this.dspEngaged = true;
   }
 
   private ensureGraph(): void {
@@ -133,30 +193,26 @@ export class AudioEngine {
     orbitDepth.connect(panner.pan);
     orbitOsc.start();
 
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -1.0;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.05;
+
     const normGain = ctx.createGain();
     normGain.gain.value = Math.pow(10, this.normDb / 20);
 
     const gain = ctx.createGain();
+    gain.gain.value = 1;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     this.timeDomainBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
 
-    let node: AudioNode = source;
-    node.connect(bass);
-    node = bass;
-    for (const f of filters) {
-      node.connect(f);
-      node = f;
-    }
-
-    // Dry + Reverb parallel mix into 8D panner -> loudness norm -> master -> analyser
-    node.connect(dryGain);
-    node.connect(convolver);
     convolver.connect(wetGain);
     dryGain.connect(panner);
     wetGain.connect(panner);
 
-    panner.connect(normGain);
     normGain.connect(gain);
     gain.connect(analyser);
     analyser.connect(ctx.destination);
@@ -171,10 +227,12 @@ export class AudioEngine {
     this.panner = panner;
     this.orbitOsc = orbitOsc;
     this.orbitDepth = orbitDepth;
+    this.limiter = limiter;
     this.normGain = normGain;
     this.gainNode = gain;
     this.analyser = analyser;
 
+    this.rewireGraph(!this.isEffectsNeutral(this.lastEffects));
     if (this.lastEffects) {
       this.applyEffects(this.lastEffects);
     }
@@ -182,6 +240,18 @@ export class AudioEngine {
 
   get contextInitialized(): boolean {
     return this.ctx !== null && this.source !== null;
+  }
+
+  get hasError(): boolean {
+    return this.audio.error !== null;
+  }
+
+  get readyState(): number {
+    return this.audio.readyState;
+  }
+
+  get src(): string {
+    return this.audio.src;
   }
 
   async loadAndPlay(url: string): Promise<void> {
@@ -194,8 +264,8 @@ export class AudioEngine {
     this.audio.load();
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
-      this.gainNode.gain.setValueAtTime(0.01, now);
-      this.gainNode.gain.linearRampToValueAtTime(1, now + 0.025);
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setValueAtTime(1, now);
     }
     await this.audio.play();
   }
@@ -207,8 +277,8 @@ export class AudioEngine {
     }
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
-      this.gainNode.gain.setValueAtTime(0.01, now);
-      this.gainNode.gain.linearRampToValueAtTime(1, now + 0.02);
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setValueAtTime(1, now);
     }
     if (this.audio.src) {
       await this.audio.play();
@@ -216,17 +286,11 @@ export class AudioEngine {
   }
 
   pause(): void {
+    this.audio.pause();
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
-      this.gainNode.gain.setTargetAtTime(0.001, now, 0.008);
-      setTimeout(() => {
-        this.audio.pause();
-        if (this.gainNode && this.ctx) {
-          this.gainNode.gain.setValueAtTime(1, this.ctx.currentTime);
-        }
-      }, 22);
-    } else {
-      this.audio.pause();
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setValueAtTime(1, now);
     }
   }
 
@@ -242,7 +306,8 @@ export class AudioEngine {
   }
 
   setNormalizationGainDb(db: number): void {
-    const clamped = Math.min(6, Math.max(-10, db));
+    // Attenuation-only normalization prevents digital clipping on quiet masters.
+    const clamped = Math.min(0, Math.max(-10, db));
     this.normDb = clamped;
     if (this.normGain && this.ctx) {
       this.normGain.gain.setTargetAtTime(Math.pow(10, clamped / 20), this.ctx.currentTime, 0.08);
@@ -269,6 +334,11 @@ export class AudioEngine {
     this.audio.playbackRate = speed;
 
     if (!this.ctx) return;
+    const desired = !this.isEffectsNeutral(effects);
+    if (this.dspEngaged !== desired) {
+      this.rewireGraph(desired);
+    }
+
     const now = this.ctx.currentTime;
     const active = effects.enabled;
 
@@ -310,6 +380,7 @@ export class AudioEngine {
     }
     this.convolver?.disconnect();
     this.panner?.disconnect();
+    this.limiter?.disconnect();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

@@ -16,6 +16,7 @@ class PlayerStore {
   queue = $state<Track[]>([]);
   queueIndex = $state(-1);
   isPlaying = $state(false);
+  isBuffering = $state(false);
   loadingTrackId = $state<string | null>(null);
   activeStream = $state<StreamMeta | null>(null);
   currentTime = $state(0);
@@ -39,6 +40,9 @@ class PlayerStore {
       this.isPlaying = playing;
       this.syncMediaSessionPlayback();
       this.syncPresence();
+    };
+    this.engine.onBuffering = (buffering) => {
+      this.isBuffering = buffering;
     };
     this.engine.onEnded = () => {
       void this.next(true);
@@ -300,13 +304,45 @@ class PlayerStore {
   }
 
   async togglePlay(): Promise<void> {
-    if (!this.currentTrack) return;
+    const track = this.currentTrack;
+    if (!track) return;
     if (this.isPlaying) {
       this.engine.pause();
-    } else {
-      await this.engine.play().catch(() => {
-        this.isPlaying = false;
-      });
+      return;
+    }
+
+    if (!this.engine.src || this.engine.hasError || this.engine.readyState === 0) {
+      const savedTime = this.currentTime;
+      const streamUrl = this.activeStream?.streamUrl;
+      if (streamUrl) {
+        try {
+          await this.engine.loadAndPlay(streamUrl);
+          if (savedTime > 0) this.engine.seek(savedTime);
+          return;
+        } catch {
+          // Fall through to full re-resolve
+        }
+      }
+      await this.playTrack(track);
+      if (savedTime > 0) this.engine.seek(savedTime);
+      return;
+    }
+
+    try {
+      await this.engine.play();
+    } catch {
+      const savedTime = this.currentTime;
+      if (this.activeStream?.streamUrl) {
+        try {
+          await this.engine.loadAndPlay(this.activeStream.streamUrl);
+          if (savedTime > 0) this.engine.seek(savedTime);
+          return;
+        } catch {
+          // Fall through to full re-resolve
+        }
+      }
+      await this.playTrack(track);
+      if (savedTime > 0) this.engine.seek(savedTime);
     }
   }
 

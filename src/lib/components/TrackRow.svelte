@@ -44,13 +44,14 @@
   class="group relative flex items-center gap-3 px-3 py-2 rounded-xl transition {isCurrent
     ? 'bg-white/[0.08] border border-[var(--accent)]/30'
     : 'hover:bg-white/[0.05] border border-transparent'}"
+  style="content-visibility: auto; contain-intrinsic-size: 58px;"
 >
   <!-- Index / Play Trigger -->
   <button
     type="button"
-    onclick={() => void playerStore.playTrack(track, queue)}
+    onclick={() => void (isCurrent ? playerStore.togglePlay() : playerStore.playTrack(track, queue))}
     class="size-7 shrink-0 grid place-items-center text-xs font-mono-num text-[var(--fg-2)] group-hover:text-[var(--fg-0)]"
-    aria-label={`Play ${track.title}`}
+    aria-label={isCurrent ? (playerStore.isPlaying ? `Pause ${track.title}` : `Resume ${track.title}`) : `Play ${track.title}`}
   >
     {#if isLoading}
       <span class="size-3.5 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin"></span>
@@ -67,7 +68,7 @@
   <!-- Cover + Title + Artists -->
   <button
     type="button"
-    onclick={() => void playerStore.playTrack(track, queue)}
+    onclick={() => void (isCurrent ? playerStore.togglePlay() : playerStore.playTrack(track, queue))}
     class="flex items-center gap-3 min-w-0 flex-1 text-left"
   >
     <div class="size-10 shrink-0 rounded-lg overflow-hidden bg-white/[0.06] border border-white/10 grid place-items-center">

@@ -56,6 +56,7 @@ pub fn run() {
             app.manage(database);
             app.manage(WindowManager::default());
             app.manage(YtMusicService::new());
+            app.manage(media_protocol::AudioBufferCache::default());
             app.manage(DownloadManager::default());
             app.manage(PresenceManager::default());
             app.manage(AppLifecycle::default());
