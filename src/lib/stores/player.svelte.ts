@@ -28,6 +28,8 @@ class PlayerStore {
   private loudnessSamples: number[] = [];
   private loudnessSavedForTrack: string | null = null;
   private lastSampleAt = 0;
+  private playSeq = 0;
+  private autoRetryCount = 0;
 
   constructor() {
     this.engine.onTimeUpdate = ({ currentTime, duration }) => {
@@ -48,6 +50,37 @@ class PlayerStore {
       void this.next(true);
     };
     this.engine.onError = (message) => {
+      // During initial loadAndPlay(), playTrack()'s catch block handles reporting once.
+      if (this.loadingTrackId !== null) return;
+
+      const track = this.currentTrack;
+      if (track && !track.isLocal && this.autoRetryCount < 1) {
+        this.autoRetryCount += 1;
+        const resumeAt = this.currentTime;
+        const baseUrl = this.activeStream?.streamUrl;
+        const seq = this.playSeq;
+        void (async () => {
+          try {
+            if (baseUrl) {
+              const retryUrl = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}retry=${Date.now()}`;
+              await this.engine.loadAndPlay(retryUrl);
+              if (seq !== this.playSeq) return;
+              if (resumeAt > 0) this.engine.seek(resumeAt);
+              return;
+            }
+            await this.playTrack(track);
+            if (seq === this.playSeq && resumeAt > 0) {
+              this.engine.seek(resumeAt);
+            }
+          } catch {
+            if (seq === this.playSeq) {
+              appStore.toast(`Playback error: ${message}`, "warning");
+            }
+          }
+        })();
+        return;
+      }
+
       appStore.toast(`Playback error: ${message}`, "warning");
     };
 
@@ -230,6 +263,8 @@ class PlayerStore {
     this.currentTrackLufs = null;
     this.loudnessSamples = [];
     this.loudnessSavedForTrack = null;
+    const seq = ++this.playSeq;
+    this.autoRetryCount = 0;
     this.syncWithSettings();
     this.syncMediaSessionMetadata();
     this.syncPresence();
@@ -251,19 +286,22 @@ class PlayerStore {
         ? `http://neiro-media.localhost/local/${encoded}`
         : `neiro-media://localhost/local/${encoded}`;
       await this.engine.loadAndPlay(localUrl);
-      this.warmUpcomingTrack();
+      if (seq === this.playSeq) {
+        this.warmUpcomingTrack();
+      }
       return;
     }
 
     this.loadingTrackId = track.id;
     try {
       const meta = await api.resolveStream(track.providerId);
-      if (this.currentTrack?.id !== track.id) return;
+      if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
       this.activeStream = meta;
       if (meta.durationMs && this.duration <= 0) {
         this.duration = meta.durationMs / 1000;
       }
       await this.engine.loadAndPlay(meta.streamUrl);
+      if (seq !== this.playSeq) return;
 
       if ((!newQueue || newQueue.length <= 1) && appStore.settings.autoplayRadio) {
         void this.populateRadio(track.providerId);
@@ -271,11 +309,11 @@ class PlayerStore {
         this.warmUpcomingTrack();
       }
     } catch (err) {
-      if (this.currentTrack?.id === track.id) {
+      if (seq === this.playSeq && this.currentTrack?.id === track.id) {
         appStore.toast(`Stream error: ${String(err)}`, "warning");
       }
     } finally {
-      if (this.loadingTrackId === track.id) {
+      if (seq === this.playSeq && this.loadingTrackId === track.id) {
         this.loadingTrackId = null;
       }
     }

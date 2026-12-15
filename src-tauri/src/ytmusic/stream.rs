@@ -250,10 +250,10 @@ async fn resolve_via_ytdlp(
     with_account: bool,
 ) -> AppResult<StreamInfo> {
     let fmt = match quality {
-        "best_premium" => "141/774/251/140/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
-        "high" => "251/140/bestaudio[abr<=192][protocol=https]/bestaudio[protocol=https]/bestaudio",
-        "normal" => "250/139/bestaudio[abr<=128][protocol=https]/bestaudio[protocol=https]/bestaudio",
-        _ => "141/774/251/140/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio",
+        "best_premium" => "141[protocol=https]/774[protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
+        "high" => "251[protocol=https]/140[protocol=https]/bestaudio[abr<=192][protocol=https]/bestaudio[protocol=https]",
+        "normal" => "250[protocol=https]/139[protocol=https]/bestaudio[abr<=128][protocol=https]/bestaudio[protocol=https]",
+        _ => "141[protocol=https]/774[protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
     };
 
     let has_cookies = with_account && is_signed_in_cookies(cookies);
@@ -351,6 +351,13 @@ async fn run_ytdlp(
         .ok_or_else(|| AppError::NotFound("yt-dlp returned no playable audio url".into()))?
         .to_string();
 
+    let protocol = info["protocol"].as_str().unwrap_or("");
+    if !is_direct_playable_stream(protocol, &url) {
+        return Err(AppError::NotFound(format!(
+            "unsupported manifest protocol: {protocol}"
+        )));
+    }
+
     let format_id = info["format_id"]
         .as_str()
         .map(|s| s.to_string())
@@ -402,6 +409,15 @@ async fn run_ytdlp(
     })
 }
 
+fn is_direct_playable_stream(protocol: &str, url: &str) -> bool {
+    let p = protocol.to_ascii_lowercase();
+    let u = url.to_ascii_lowercase();
+    !(p.contains("m3u8")
+        || p.contains("dash")
+        || u.contains(".m3u8")
+        || u.contains("manifest.googlevideo.com"))
+}
+
 fn extract_expire_ms(url_str: &str) -> Option<i64> {
     let parsed = Url::parse(url_str).ok()?;
     for (k, v) in parsed.query_pairs() {
@@ -412,4 +428,29 @@ fn extract_expire_ms(url_str: &str) -> Option<i64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_hls_and_dash_manifest_urls() {
+        assert!(is_direct_playable_stream(
+            "https",
+            "https://rr1---sn.googlevideo.com/videoplayback?itag=251"
+        ));
+        assert!(!is_direct_playable_stream(
+            "m3u8_native",
+            "https://manifest.googlevideo.com/api/manifest/hls_playlist/..."
+        ));
+        assert!(!is_direct_playable_stream(
+            "https",
+            "https://example.com/audio/master.m3u8"
+        ));
+        assert!(!is_direct_playable_stream(
+            "http_dash_segments",
+            "https://rr1---sn.googlevideo.com/videoplayback"
+        ));
+    }
 }

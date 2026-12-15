@@ -354,12 +354,12 @@ impl InnerTubeClient {
             .await?;
 
         let mut detail = parse_playlist_detail(&normalized_id, &data);
-        let mut next_token = extract_continuation_token(&data);
+        let mut next_token = extract_playlist_page1_token(&data);
         let mut seen_tokens = std::collections::HashSet::new();
         let mut page_count = 0usize;
 
         while let Some(token) = next_token {
-            if page_count >= 30 || !seen_tokens.insert(token.clone()) {
+            if page_count >= 50 || !seen_tokens.insert(token.clone()) {
                 break;
             }
             page_count += 1;
@@ -376,17 +376,13 @@ impl InnerTubeClient {
                 break;
             };
 
-            let mut rows = Vec::new();
-            collect_objects(&page, "musicResponsiveListItemRenderer", &mut rows);
-            for row in rows {
-                if let Some(trk) =
-                    parse_responsive_track(row, None, detail.cover_url.as_deref())
-                {
-                    detail.tracks.push(trk);
-                }
+            let (page_tracks, following_token) =
+                parse_playlist_continuation_page(&page, detail.cover_url.as_deref());
+            if page_tracks.is_empty() && following_token.is_none() {
+                break;
             }
-
-            next_token = extract_continuation_token(&page);
+            detail.tracks.extend(page_tracks);
+            next_token = following_token;
         }
 
         Ok(detail)
@@ -527,20 +523,80 @@ fn detect_premium_from_memberships_browse(data: &Value) -> bool {
     has_active_signal || (has_premium_name && !has_upsell_only)
 }
 
-fn extract_continuation_token(data: &Value) -> Option<String> {
-    if let Some(token) = find_first_object(data, "nextContinuationData")
-        .and_then(|o| o["continuation"].as_str())
+fn extract_playlist_page1_token(data: &Value) -> Option<String> {
+    let shelf = find_first_object(data, "musicPlaylistShelfRenderer")?;
+
+    if let Some(token) = find_first_object(shelf, "continuationItemRenderer")
+        .and_then(|o| o["continuationEndpoint"]["continuationCommand"]["token"].as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         return Some(token.to_string());
     }
 
-    find_first_object(data, "continuationItemRenderer")
-        .and_then(|o| o["continuationEndpoint"]["continuationCommand"]["token"].as_str())
+    find_first_object(shelf, "nextContinuationData")
+        .and_then(|o| o["continuation"].as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+fn parse_playlist_continuation_page(
+    page: &Value,
+    fallback_cover: Option<&str>,
+) -> (Vec<Track>, Option<String>) {
+    let mut tracks = Vec::new();
+    let mut next_token: Option<String> = None;
+
+    let mut items: Vec<&Value> = Vec::new();
+    if let Some(actions) = page["onResponseReceivedActions"].as_array() {
+        for action in actions {
+            if let Some(arr) = action["appendContinuationItemsAction"]["continuationItems"].as_array()
+            {
+                items.extend(arr.iter());
+            }
+        }
+    }
+    if items.is_empty() {
+        if let Some(arr) =
+            page["continuationContents"]["musicPlaylistShelfContinuation"]["contents"].as_array()
+        {
+            items.extend(arr.iter());
+        }
+    }
+
+    for entry in items {
+        if let Some(resp) = entry.get("musicResponsiveListItemRenderer") {
+            if let Some(trk) = parse_responsive_track(resp, None, fallback_cover) {
+                tracks.push(trk);
+            }
+        } else if let Some(ci) = entry.get("continuationItemRenderer") {
+            if next_token.is_none() {
+                next_token = ci["continuationEndpoint"]["continuationCommand"]["token"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+        }
+    }
+
+    if next_token.is_none() {
+        next_token = page["continuationContents"]["musicPlaylistShelfContinuation"]
+            ["continuations"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter().find_map(|c| {
+                    c["nextContinuationData"]["continuation"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+            });
+    }
+
+    (tracks, next_token)
 }
 
 fn size_suffix_regex() -> &'static Regex {
@@ -1173,7 +1229,8 @@ fn parse_playlist_detail(browse_id: &str, data: &Value) -> RemotePlaylistDetail 
 
     let mut tracks = Vec::new();
     let mut rows = Vec::new();
-    collect_objects(data, "musicResponsiveListItemRenderer", &mut rows);
+    let scope = find_first_object(data, "musicPlaylistShelfRenderer").unwrap_or(data);
+    collect_objects(scope, "musicResponsiveListItemRenderer", &mut rows);
     for row in rows {
         if let Some(trk) = parse_responsive_track(row, None, cover_url.as_deref()) {
             tracks.push(trk);
@@ -1386,36 +1443,66 @@ mod tests {
 
     #[test]
     fn extracts_playlist_continuation_tokens() {
-        let legacy = json!({
+        // Page 1 has BOTH a playlist shelf continuationItemRenderer and a document-level
+        // "Suggestions" nextContinuationData; we must pick only the playlist shelf token.
+        let page1 = json!({
             "contents": {
-                "continuations": [{
-                    "nextContinuationData": { "continuation": "tok_legacy_123" }
-                }]
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [{
+                                "musicPlaylistShelfRenderer": {
+                                    "contents": [{
+                                        "continuationItemRenderer": {
+                                            "continuationEndpoint": {
+                                                "continuationCommand": { "token": "tok_playlist_page2" }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }],
+                            "continuations": [{
+                                "nextContinuationData": { "continuation": "tok_suggestions_wrong" }
+                            }]
+                        }
+                    }
+                }
             }
         });
         assert_eq!(
-            extract_continuation_token(&legacy).as_deref(),
-            Some("tok_legacy_123")
+            extract_playlist_page1_token(&page1).as_deref(),
+            Some("tok_playlist_page2")
         );
 
-        let modern = json!({
+        let page2 = json!({
             "onResponseReceivedActions": [{
                 "appendContinuationItemsAction": {
-                    "continuationItems": [{
-                        "continuationItemRenderer": {
-                            "continuationEndpoint": {
-                                "continuationCommand": { "token": "tok_modern_456" }
+                    "continuationItems": [
+                        {
+                            "musicResponsiveListItemRenderer": {
+                                "playlistItemData": { "videoId": "abc123def45" },
+                                "flexColumns": [{
+                                    "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": { "runs": [{ "text": "Song 101" }] }
+                                    }
+                                }]
+                            }
+                        },
+                        {
+                            "continuationItemRenderer": {
+                                "continuationEndpoint": {
+                                    "continuationCommand": { "token": "tok_playlist_page3" }
+                                }
                             }
                         }
-                    }]
+                    ]
                 }
             }]
         });
-        assert_eq!(
-            extract_continuation_token(&modern).as_deref(),
-            Some("tok_modern_456")
-        );
-
-        assert_eq!(extract_continuation_token(&json!({})), None);
+        let (tracks, next_tok) = parse_playlist_continuation_page(&page2, None);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "abc123def45");
+        assert_eq!(next_tok.as_deref(), Some("tok_playlist_page3"));
+        assert_eq!(extract_playlist_page1_token(&json!({})), None);
     }
 }

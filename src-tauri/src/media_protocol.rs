@@ -83,6 +83,12 @@ impl AudioBufferCache {
         let guard = self.entries.read().await;
         guard.0.get(video_id).map(Arc::clone)
     }
+
+    pub async fn remove(&self, video_id: &str) {
+        let mut guard = self.entries.write().await;
+        guard.0.remove(video_id);
+        guard.1.retain(|k| k != video_id);
+    }
 }
 
 pub fn media_url(kind: &str, id: &str) -> String {
@@ -197,6 +203,16 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
     }
 
     if kind == "stream" {
+        if let Ok(parsed) = url::Url::parse(&uri) {
+            if parsed.query().is_some_and(|q| q.contains("retry=")) {
+                if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                    cache.remove(&id).await;
+                }
+                if let Some(ytm) = app.try_state::<YtMusicService>() {
+                    ytm.invalidate_stream(&id).await;
+                }
+            }
+        }
         return serve_remote_stream(app, &id, range_header.as_deref()).await;
     }
 
@@ -408,6 +424,21 @@ async fn serve_remote_stream(
             }
         };
 
+        let is_valid = status.is_success()
+            && !bytes.is_empty()
+            && is_valid_audio_payload(&content_type, &bytes);
+
+        if !is_valid {
+            return json_response(
+                StatusCode::BAD_GATEWAY,
+                &format!(
+                    r#"{{"error":"invalid upstream audio payload (status {}, type {})"}}"#,
+                    status.as_u16(),
+                    content_type
+                ),
+            );
+        }
+
         let total_size = if status == StatusCode::OK {
             Some(bytes.len() as u64)
         } else {
@@ -417,21 +448,17 @@ async fn serve_remote_stream(
             .map(|t| (bytes.len() as u64) >= t)
             .unwrap_or(status == StatusCode::OK);
 
-        if status.is_success() && !bytes.is_empty() {
-            let mut should_spawn_bg = false;
-            {
-                let mut state = buf.inner.write().await;
-                if state.data.is_empty() {
-                    state.data = bytes.clone();
-                    state.total_size = total_size;
-                    state.mime = content_type.clone();
-                    state.complete = is_complete;
-                    state.failed = false;
-                }
-                if !state.complete && !state.downloading {
-                    should_spawn_bg = true;
-                }
+        {
+            let mut state = buf.inner.write().await;
+            if state.data.is_empty() {
+                state.data = bytes.clone();
+                state.total_size = total_size;
+                state.mime = content_type.clone();
+                state.complete = is_complete;
+                state.failed = false;
             }
+            let should_spawn_bg = !state.complete && !state.downloading;
+            drop(state);
             buf.notify.notify_waiters();
             if should_spawn_bg {
                 spawn_background_fill(app.clone(), video_id.to_string(), Arc::clone(&buf));
@@ -696,11 +723,22 @@ async fn fill_remaining_buffer(
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(parse_content_range_total_size);
+            let chunk_ctype = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
             let is_200 = status == reqwest::StatusCode::OK;
 
             match resp.bytes().await {
                 Ok(b) => {
-                    chunk_bytes = Some((b.to_vec(), parsed_total, is_200));
+                    let vec = b.to_vec();
+                    if !is_valid_audio_payload(&chunk_ctype, &vec) {
+                        last_err = format!("non-audio payload ({chunk_ctype})");
+                        continue;
+                    }
+                    chunk_bytes = Some((vec, parsed_total, is_200));
                     break;
                 }
                 Err(e) => {
@@ -723,14 +761,14 @@ async fn fill_remaining_buffer(
 
         {
             let mut state = buf.inner.write().await;
-            if is_200 && state.data.len() as u64 == offset {
-                if offset == 0 {
+            if is_200 {
+                if (bytes.len() as u64) >= (state.data.len() as u64) {
                     state.data = bytes;
+                    state.total_size = Some(state.data.len() as u64);
+                    state.complete = true;
                 } else {
-                    state.data.extend_from_slice(&bytes);
+                    return Err("truncated 200 OK body shorter than buffered offset".into());
                 }
-                state.total_size = Some(state.data.len() as u64);
-                state.complete = true;
             } else {
                 state.data.extend_from_slice(&bytes);
                 if let Some(t) = parsed_total {
@@ -788,7 +826,7 @@ async fn fetch_range_resilient(
     }
 
     if resp.status() == reqwest::StatusCode::FORBIDDEN
-        && Utc::now().timestamp_millis() - info.issued_at_ms > 60_000
+        && Utc::now().timestamp_millis() - info.issued_at_ms >= ACTIVATION_WINDOW_MS
     {
         ytm.invalidate_stream(video_id).await;
         if let Ok(fresh) = ytm.resolve_stream(video_id, settings, db).await {
@@ -800,6 +838,26 @@ async fn fetch_range_resilient(
     }
 
     Ok(resp)
+}
+
+fn is_valid_audio_payload(content_type: &str, bytes: &[u8]) -> bool {
+    let ct = content_type.to_ascii_lowercase();
+    if ct.starts_with("text/")
+        || ct.starts_with("application/json")
+        || ct.starts_with("application/vnd.apple.mpegurl")
+        || ct.starts_with("application/x-mpegurl")
+    {
+        return false;
+    }
+    if bytes.starts_with(b"#EXTM3U")
+        || bytes.starts_with(b"<!DOCTYPE")
+        || bytes.starts_with(b"<!doctype")
+        || bytes.starts_with(b"<html")
+        || bytes.starts_with(b"<HTML")
+    {
+        return false;
+    }
+    true
 }
 
 fn parse_requested_range(range_header: Option<&str>) -> (u64, Option<u64>) {

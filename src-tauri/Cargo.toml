@@ -1,6 +1,6 @@
 [package]
 name = "neiro"
-version = "0.1.4"
+version = "0.1.5"
 description = "Ultra-lightweight modern music player powered by Tauri v2, Rust, and Svelte 5"
 authors = ["Neiro"]
 edition = "2021"
