@@ -8,6 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "build:installer": "tauri build --bundles nsis",
     "tauri": "tauri"
   },
   "dependencies": {
