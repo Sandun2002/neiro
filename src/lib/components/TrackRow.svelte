@@ -28,6 +28,14 @@
   const isDownloaded = $derived(downloadsStore.downloadedIds.has(track.id));
   const isDownloading = $derived(downloadsStore.activeIds.has(track.id));
 
+  function handlePlayClick() {
+    if (isCurrent && (!queue || playerStore.isSameQueueContext(queue))) {
+      void playerStore.togglePlay();
+    } else {
+      void playerStore.playTrack(track, queue, 0, index);
+    }
+  }
+
   async function addToPlaylist(playlistId: string, playlistName: string) {
     menuOpen = false;
     try {
@@ -49,7 +57,7 @@
   <!-- Index / Play Trigger -->
   <button
     type="button"
-    onclick={() => void (isCurrent ? playerStore.togglePlay() : playerStore.playTrack(track, queue))}
+    onclick={handlePlayClick}
     class="size-7 shrink-0 grid place-items-center text-xs font-mono-num text-[var(--fg-2)] group-hover:text-[var(--fg-0)]"
     aria-label={isCurrent ? (playerStore.isPlaying ? `Pause ${track.title}` : `Resume ${track.title}`) : `Play ${track.title}`}
   >
@@ -68,7 +76,7 @@
   <!-- Cover + Title + Artists -->
   <button
     type="button"
-    onclick={() => void (isCurrent ? playerStore.togglePlay() : playerStore.playTrack(track, queue))}
+    onclick={handlePlayClick}
     class="flex items-center gap-3 min-w-0 flex-1 text-left"
   >
     <div class="size-10 shrink-0 rounded-lg overflow-hidden bg-white/[0.06] border border-white/10 grid place-items-center">

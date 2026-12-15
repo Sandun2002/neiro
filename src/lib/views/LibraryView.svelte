@@ -245,7 +245,7 @@
           <div class="flex items-center gap-2">
             <button
               type="button"
-              onclick={() => void playerStore.playTrack(combinedLikedTracks[0], combinedLikedTracks)}
+              onclick={() => void playerStore.playContext(combinedLikedTracks, false)}
               class="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
             >
               <Icon name="play" size={12} />
@@ -253,11 +253,7 @@
             </button>
             <button
               type="button"
-              onclick={() => {
-                playerStore.shuffle = true;
-                const idx = Math.floor(Math.random() * combinedLikedTracks.length);
-                void playerStore.playTrack(combinedLikedTracks[idx], combinedLikedTracks);
-              }}
+              onclick={() => void playerStore.playContext(combinedLikedTracks, true)}
               class="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl text-xs font-medium bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--fg-0)] hover:bg-white/[0.11] transition"
             >
               <Icon name="shuffle" size={12} />
@@ -380,9 +376,7 @@
           <div class="flex items-center gap-2">
             <button
               type="button"
-              onclick={() =>
-                filteredLocalTracks[0] &&
-                void playerStore.playTrack(filteredLocalTracks[0], filteredLocalTracks)}
+              onclick={() => void playerStore.playContext(filteredLocalTracks, false)}
               class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)]"
             >
               <Icon name="play" size={12} />
@@ -390,12 +384,7 @@
             </button>
             <button
               type="button"
-              onclick={() => {
-                if (filteredLocalTracks.length === 0) return;
-                playerStore.shuffle = true;
-                const idx = Math.floor(Math.random() * filteredLocalTracks.length);
-                void playerStore.playTrack(filteredLocalTracks[idx], filteredLocalTracks);
-              }}
+              onclick={() => void playerStore.playContext(filteredLocalTracks, true)}
               class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--fg-0)]"
             >
               <Icon name="shuffle" size={12} />

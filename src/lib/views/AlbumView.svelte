@@ -37,9 +37,7 @@
 
   function playAll(shuffle = false) {
     if (!detail || detail.tracks.length === 0) return;
-    playerStore.shuffle = shuffle;
-    const idx = shuffle ? Math.floor(Math.random() * detail.tracks.length) : 0;
-    void playerStore.playTrack(detail.tracks[idx], detail.tracks);
+    void playerStore.playContext(detail.tracks, shuffle);
   }
 </script>
 

@@ -81,7 +81,7 @@
           <div class="pt-2">
             <button
               type="button"
-              onclick={() => detail?.topSongs[0] && void playerStore.playTrack(detail.topSongs[0], detail.topSongs)}
+              onclick={() => detail && void playerStore.playContext(detail.topSongs, false)}
               class="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
             >
               <Icon name="play" size={13} />

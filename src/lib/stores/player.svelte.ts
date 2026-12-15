@@ -308,7 +308,12 @@ class PlayerStore {
       .catch(() => {});
   }
 
-  async playTrack(track: Track, newQueue?: Track[], startAtSecs = 0): Promise<void> {
+  async playTrack(
+    track: Track,
+    newQueue?: Track[],
+    startAtSecs = 0,
+    targetIndex?: number
+  ): Promise<void> {
     this.flushWatchtimeOnLeave();
     if (this.currentTrack && this.currentTime >= 10) {
       const prev = this.currentTrack;
@@ -325,13 +330,21 @@ class PlayerStore {
     if (newQueue) {
       this.originalQueue = [...newQueue];
       if (this.shuffle && newQueue.length > 1) {
-        const rest = this.fisherYates(newQueue.filter((t) => t.id !== track.id));
+        const rest =
+          targetIndex !== undefined && newQueue[targetIndex]?.id === track.id
+            ? this.fisherYates(newQueue.filter((_, i) => i !== targetIndex))
+            : this.fisherYates(newQueue.filter((t) => t.id !== track.id));
         this.queue = [track, ...rest];
         this.queueIndex = 0;
       } else {
         this.queue = [...newQueue];
-        this.queueIndex = Math.max(0, this.queue.findIndex((t) => t.id === track.id));
+        this.queueIndex =
+          targetIndex !== undefined && this.queue[targetIndex]?.id === track.id
+            ? targetIndex
+            : Math.max(0, this.queue.findIndex((t) => t.id === track.id));
       }
+    } else if (targetIndex !== undefined && this.queue[targetIndex]?.id === track.id) {
+      this.queueIndex = targetIndex;
     } else if (this.queueIndex === -1 || this.queue[this.queueIndex]?.id !== track.id) {
       const idx = this.queue.findIndex((t) => t.id === track.id);
       if (idx >= 0) {
@@ -494,6 +507,26 @@ class PlayerStore {
     }
   }
 
+  isSameQueueContext(candidate?: Track[]): boolean {
+    if (!candidate || candidate.length === 0) return false;
+    const base = this.originalQueue.length > 0 ? this.originalQueue : this.queue;
+    if (candidate.length !== base.length) return false;
+    if (candidate.length <= 200) {
+      return candidate.every((t, i) => t.id === base[i]?.id);
+    }
+    return (
+      candidate[0]?.id === base[0]?.id &&
+      candidate[candidate.length - 1]?.id === base[base.length - 1]?.id
+    );
+  }
+
+  async playContext(tracks: Track[], shuffle = false): Promise<void> {
+    if (tracks.length === 0) return;
+    this.shuffle = shuffle;
+    const idx = shuffle ? Math.floor(Math.random() * tracks.length) : 0;
+    await this.playTrack(tracks[idx], tracks, 0, idx);
+  }
+
   async next(fromEnded = false): Promise<void> {
     if (this.queue.length === 0) return;
     if (fromEnded && this.repeat === "one" && this.currentTrack) {
@@ -507,6 +540,39 @@ class PlayerStore {
       if (this.repeat === "all") {
         nextIdx = 0;
       } else {
+        if (
+          fromEnded &&
+          appStore.settings.autoplayRadio &&
+          this.currentTrack &&
+          !this.currentTrack.isLocal &&
+          this.currentTrack.providerId
+        ) {
+          const expectedSeq = this.playSeq;
+          const seedId = this.currentTrack.providerId;
+          try {
+            const radioTracks = await api.getRadio(seedId);
+            if (expectedSeq !== this.playSeq || this.currentTrack?.providerId !== seedId) {
+              return;
+            }
+            const existing = new Set(this.queue.map((t) => t.id));
+            const additions = radioTracks.filter((t) => !existing.has(t.id));
+            if (additions.length > 0) {
+              this.queue = [...this.queue, ...additions];
+              if (this.originalQueue.length > 0) {
+                const origExisting = new Set(this.originalQueue.map((t) => t.id));
+                const origAdditions = additions.filter((t) => !origExisting.has(t.id));
+                if (origAdditions.length > 0) {
+                  this.originalQueue = [...this.originalQueue, ...origAdditions];
+                }
+              }
+              this.queueIndex = nextIdx;
+              await this.playTrack(this.queue[nextIdx], undefined, 0, nextIdx);
+              return;
+            }
+          } catch {
+            // Fall through to clean stop if radio lookup fails
+          }
+        }
         this.isPlaying = false;
         this.syncMediaSessionPlayback();
         this.syncPresence();
@@ -515,7 +581,7 @@ class PlayerStore {
     }
 
     this.queueIndex = nextIdx;
-    await this.playTrack(this.queue[nextIdx]);
+    await this.playTrack(this.queue[nextIdx], undefined, 0, nextIdx);
   }
 
   async prev(): Promise<void> {
@@ -531,7 +597,7 @@ class PlayerStore {
           ? this.queue.length - 1
           : 0;
     this.queueIndex = prevIdx;
-    await this.playTrack(this.queue[prevIdx]);
+    await this.playTrack(this.queue[prevIdx], undefined, 0, prevIdx);
   }
 
   seek(seconds: number): void {

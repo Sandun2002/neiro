@@ -84,7 +84,7 @@
           <button
             type="button"
             disabled={detail.tracks.length === 0}
-            onclick={() => detail.tracks[0] && void playerStore.playTrack(detail.tracks[0], detail.tracks)}
+            onclick={() => void playerStore.playContext(detail.tracks, false)}
             class="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] disabled:opacity-40 transition"
           >
             <Icon name="play" size={13} />

@@ -30,7 +30,7 @@
     {#if completedTracks.length > 0}
       <button
         type="button"
-        onclick={() => completedTracks[0] && void playerStore.playTrack(completedTracks[0], completedTracks)}
+        onclick={() => void playerStore.playContext(completedTracks, false)}
         class="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
       >
         <Icon name="play" size={13} />
