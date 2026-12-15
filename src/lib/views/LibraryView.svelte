@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from "$lib/components/Icon.svelte";
+  import TrackRow from "$lib/components/TrackRow.svelte";
   import { appStore } from "$lib/stores/app.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
@@ -11,8 +12,29 @@
     appStore.route.kind === "library" && appStore.route.tab ? appStore.route.tab : "playlists"
   );
 
+  let localFilter = $state("");
+  let showManualPath = $state(false);
+  let manualPath = $state("");
+
+  const filteredLocalTracks = $derived(
+    localFilter.trim()
+      ? libraryStore.localTracks.filter((t) => {
+          const hay = `${t.title} ${formatArtists(t.artists)} ${t.album?.name ?? ""}`.toLowerCase();
+          return hay.includes(localFilter.trim().toLowerCase());
+        })
+      : libraryStore.localTracks
+  );
+
   function setTab(tab: LibTab) {
     appStore.navigate({ kind: "library", tab });
+  }
+
+  async function addManualFolder(e: SubmitEvent) {
+    e.preventDefault();
+    if (!manualPath.trim()) return;
+    await libraryStore.addLocalFolder(manualPath);
+    manualPath = "";
+    showManualPath = false;
   }
 </script>
 
@@ -25,19 +47,47 @@
       </p>
     </div>
 
-    <button
-      type="button"
-      onclick={() => (appStore.createPlaylistOpen = true)}
-      class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
-    >
-      <Icon name="plus" size={14} />
-      <span>New Playlist</span>
-    </button>
+    <div class="flex items-center gap-2">
+      {#if activeTab === "local"}
+        <button
+          type="button"
+          disabled={libraryStore.scanningLocal}
+          onclick={() => void libraryStore.rescanLocal()}
+          class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-[var(--fg-0)] disabled:opacity-40 transition"
+        >
+          <Icon name="sparkles" size={14} />
+          <span>{libraryStore.scanningLocal ? "Scanning..." : "Rescan"}</span>
+        </button>
+        <button
+          type="button"
+          disabled={libraryStore.scanningLocal}
+          onclick={() => void libraryStore.pickAndAddLocalFolder()}
+          class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 disabled:opacity-40 transition"
+        >
+          <Icon name="plus" size={14} />
+          <span>Add Folder</span>
+        </button>
+      {:else}
+        <button
+          type="button"
+          onclick={() => (appStore.createPlaylistOpen = true)}
+          class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
+        >
+          <Icon name="plus" size={14} />
+          <span>New Playlist</span>
+        </button>
+      {/if}
+    </div>
   </div>
 
   <!-- Tabs -->
   <div class="flex items-center gap-1.5 border-b border-[var(--border-subtle)] pb-3">
-    {#each [["playlists", "Playlists"], ["liked", "Liked Songs"], ["history", "History"], ["local", "Local Files"]] as const as [id, label]}
+    {#each [
+      ["playlists", "Playlists"],
+      ["liked", "Liked Songs"],
+      ["history", "History"],
+      ["local", "Local Files"],
+    ] as const as [id, label]}
       <button
         type="button"
         onclick={() => setTab(id)}
@@ -99,38 +149,13 @@
         <Icon name="heart" size={28} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
         <div class="text-sm font-semibold text-[var(--fg-0)]">No liked songs yet</div>
         <p class="text-xs text-[var(--fg-2)] mt-1">
-          Songs you like in Neiro—or synced from your YouTube Music account in Phase 2—will show up here.
+          Songs you like in Neiro sync with YouTube Music when signed in.
         </p>
       </div>
     {:else}
       <div class="space-y-1">
-        {#each libraryStore.likedTracks as trk, i (trk.id)}
-          <div class="flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.05] transition group">
-            <button
-              type="button"
-              onclick={() => void playerStore.playTrack(trk, libraryStore.likedTracks)}
-              class="flex items-center gap-3 min-w-0 flex-1 text-left"
-            >
-              <span class="font-mono-num text-xs text-[var(--fg-2)] w-6">{i + 1}</span>
-              <div class="min-w-0">
-                <div class="text-sm font-medium text-[var(--fg-0)] truncate">{trk.title}</div>
-                <div class="text-xs text-[var(--fg-2)] truncate">{formatArtists(trk.artists)}</div>
-              </div>
-            </button>
-            <div class="flex items-center gap-3 shrink-0">
-              <span class="font-mono-num text-xs text-[var(--fg-2)]">
-                {formatDurationMs(trk.durationMs)}
-              </span>
-              <button
-                type="button"
-                onclick={() => void libraryStore.toggleLike(trk)}
-                class="size-8 grid place-items-center rounded-lg text-[var(--accent)] hover:bg-white/[0.08] transition"
-                aria-label="Unlike"
-              >
-                <Icon name="heart-filled" size={15} />
-              </button>
-            </div>
-          </div>
+        {#each libraryStore.likedTracks as track, idx (`${track.id}-${idx}`)}
+          <TrackRow {track} index={idx} queue={libraryStore.likedTracks} />
         {/each}
       </div>
     {/if}
@@ -154,30 +179,123 @@
         </button>
       </div>
       <div class="space-y-1">
-        {#each libraryStore.history as entry (entry.id)}
-          <button
-            type="button"
-            onclick={() => void playerStore.playTrack(entry.track)}
-            class="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.05] text-left transition"
-          >
-            <div class="min-w-0">
-              <div class="text-sm font-medium text-[var(--fg-0)] truncate">{entry.track.title}</div>
-              <div class="text-xs text-[var(--fg-2)] truncate">{formatArtists(entry.track.artists)}</div>
-            </div>
-            <span class="font-mono-num text-xs text-[var(--fg-2)] shrink-0">
-              {formatDurationMs(entry.track.durationMs)}
-            </span>
-          </button>
+        {#each libraryStore.history as entry, idx (entry.id)}
+          <TrackRow track={entry.track} index={idx} />
         {/each}
       </div>
     {/if}
   {:else if activeTab === "local"}
-    <div class="glass-surface rounded-2xl p-8 text-center max-w-xl">
-      <Icon name="folder" size={28} class="mx-auto text-[var(--accent)] mb-2 opacity-80" />
-      <div class="text-sm font-semibold text-[var(--fg-0)]">Local Music Folders</div>
-      <p class="text-xs text-[var(--fg-2)] mt-1.5 leading-relaxed">
-        The <code class="font-mono-num text-[var(--fg-1)]">neiro-media://local/&lt;id&gt;</code> range-streaming protocol and SQLite <code class="font-mono-num text-[var(--fg-1)]">local_tracks</code> schema are active. Folder scanning via native Rust tag decoding arrives in Phase 3.
-      </p>
+    <div class="space-y-5">
+      <!-- Watched folders bar -->
+      <div class="glass-surface rounded-2xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+            Watched Music Folders ({libraryStore.localFolders.length})
+          </div>
+          <button
+            type="button"
+            onclick={() => (showManualPath = !showManualPath)}
+            class="text-[11px] text-[var(--fg-2)] hover:text-[var(--accent)] transition"
+          >
+            {showManualPath ? "Hide path input" : "Enter path manually"}
+          </button>
+        </div>
+
+        {#if showManualPath}
+          <form onsubmit={addManualFolder} class="flex items-center gap-2">
+            <input
+              bind:value={manualPath}
+              placeholder="e.g. C:\Users\you\Music"
+              class="flex-1 h-9 px-3 rounded-xl bg-black/30 border border-[var(--border-subtle)] focus:border-[var(--accent)] text-xs font-mono-num text-[var(--fg-0)] outline-none"
+            />
+            <button
+              type="submit"
+              class="h-9 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)]"
+            >
+              Scan
+            </button>
+          </form>
+        {/if}
+
+        {#if libraryStore.localFolders.length === 0}
+          <div class="text-xs text-[var(--fg-2)]">
+            No local folders added yet. Click <strong class="text-[var(--fg-0)]">Add Folder</strong> to index FLAC, MP3, M4A, Opus, and WAV files natively with Rust.
+          </div>
+        {:else}
+          <div class="flex flex-wrap gap-2">
+            {#each libraryStore.localFolders as folder (folder.path)}
+              <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/25 border border-[var(--border-subtle)] text-xs">
+                <Icon name="folder" size={13} class="text-[var(--accent)] shrink-0" />
+                <span class="font-mono-num text-[var(--fg-0)] truncate max-w-[260px]" title={folder.path}>
+                  {folder.path}
+                </span>
+                <span class="font-mono-num text-[11px] text-[var(--fg-2)]">
+                  ({folder.trackCount})
+                </span>
+                <button
+                  type="button"
+                  onclick={() => void libraryStore.removeLocalFolder(folder.path)}
+                  class="text-[var(--fg-2)] hover:text-rose-400 transition ml-0.5"
+                  title="Remove folder"
+                  aria-label={`Remove ${folder.path}`}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <!-- Local Tracks List -->
+      {#if libraryStore.localTracks.length > 0}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="relative flex-1 min-w-[220px] max-w-sm">
+            <Icon
+              name="search"
+              size={14}
+              class="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fg-2)] pointer-events-none"
+            />
+            <input
+              bind:value={localFilter}
+              placeholder="Filter local tracks..."
+              class="w-full h-9 pl-8 pr-3 rounded-xl bg-white/[0.04] border border-[var(--border-subtle)] focus:border-[var(--accent)] text-xs text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none"
+            />
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              onclick={() =>
+                filteredLocalTracks[0] &&
+                void playerStore.playTrack(filteredLocalTracks[0], filteredLocalTracks)}
+              class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)]"
+            >
+              <Icon name="play" size={12} />
+              <span>Play All ({filteredLocalTracks.length})</span>
+            </button>
+            <button
+              type="button"
+              onclick={() => {
+                if (filteredLocalTracks.length === 0) return;
+                playerStore.shuffle = true;
+                const idx = Math.floor(Math.random() * filteredLocalTracks.length);
+                void playerStore.playTrack(filteredLocalTracks[idx], filteredLocalTracks);
+              }}
+              class="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl text-xs font-medium bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--fg-0)]"
+            >
+              <Icon name="shuffle" size={12} />
+              <span>Shuffle</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          {#each filteredLocalTracks as track, idx (track.id)}
+            <TrackRow {track} index={idx} queue={filteredLocalTracks} />
+          {/each}
+        </div>
+      {/if}
     </div>
   {/if}
 </div>

@@ -1,5 +1,5 @@
 import { api } from "$lib/ipc";
-import type { HistoryEntry, PlaylistDetail, PlaylistSummary, Track } from "$lib/types";
+import type { HistoryEntry, LocalFolder, PlaylistDetail, PlaylistSummary, Track } from "$lib/types";
 import { appStore } from "./app.svelte";
 
 class LibraryStore {
@@ -7,20 +7,88 @@ class LibraryStore {
   likedIds = $state<Set<string>>(new Set());
   likedTracks = $state<Track[]>([]);
   history = $state<HistoryEntry[]>([]);
+  localFolders = $state<LocalFolder[]>([]);
+  localTracks = $state<Track[]>([]);
+  scanningLocal = $state(false);
   activePlaylist = $state<PlaylistDetail | null>(null);
   loadingPlaylist = $state(false);
 
   async refreshOverview(): Promise<void> {
-    const [playlists, likedIds, likedTracks, history] = await Promise.all([
-      api.listPlaylists(),
-      api.getLikedIds(),
-      api.getLikedTracks(),
-      api.getHistory(50),
-    ]);
+    const [playlists, likedIds, likedTracks, history, localFolders, localTracks] =
+      await Promise.all([
+        api.listPlaylists(),
+        api.getLikedIds(),
+        api.getLikedTracks(),
+        api.getHistory(50),
+        api.getLocalFolders(),
+        api.getLocalTracks(),
+      ]);
     this.playlists = playlists;
     this.likedIds = new Set(likedIds);
     this.likedTracks = likedTracks;
     this.history = history;
+    this.localFolders = localFolders;
+    this.localTracks = localTracks;
+  }
+
+  async refreshLocal(): Promise<void> {
+    const [folders, tracks] = await Promise.all([
+      api.getLocalFolders(),
+      api.getLocalTracks(),
+    ]);
+    this.localFolders = folders;
+    this.localTracks = tracks;
+  }
+
+  async pickAndAddLocalFolder(): Promise<void> {
+    const picked = await api.pickLocalFolder();
+    if (!picked) return;
+    await this.addLocalFolder(picked);
+  }
+
+  async addLocalFolder(path: string): Promise<void> {
+    const clean = path.trim();
+    if (!clean) return;
+    this.scanningLocal = true;
+    try {
+      const summary = await api.addLocalFolder(clean);
+      await this.refreshLocal();
+      appStore.toast(
+        `Scanned folder: +${summary.added} added, ${summary.total} total tracks`,
+        "success"
+      );
+    } catch (err) {
+      appStore.toast(`Could not scan folder: ${String(err)}`, "warning");
+    } finally {
+      this.scanningLocal = false;
+    }
+  }
+
+  async removeLocalFolder(path: string): Promise<void> {
+    try {
+      await api.removeLocalFolder(path);
+      await this.refreshLocal();
+      appStore.toast("Removed local folder", "info");
+    } catch (err) {
+      appStore.toast(`Remove failed: ${String(err)}`, "warning");
+    }
+  }
+
+  async rescanLocal(): Promise<void> {
+    if (this.scanningLocal) return;
+    this.scanningLocal = true;
+    try {
+      const summary = await api.rescanLocal();
+      await this.refreshLocal();
+      appStore.toast(
+        `Rescan complete (+${summary.added}, ~${summary.updated}, -${summary.removed})`,
+        "success"
+      );
+    } catch (err) {
+      appStore.toast(`Rescan failed: ${String(err)}`, "warning");
+    } finally {
+      this.scanningLocal = false;
+    }
   }
 
   isLiked(trackId: string | null | undefined): boolean {

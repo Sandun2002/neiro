@@ -203,6 +203,34 @@ export interface StreamMeta {
   durationMs: number | null;
 }
 
+export interface LyricLine {
+  timeMs: number;
+  text: string;
+}
+
+export interface LyricsResult {
+  trackId: string;
+  source: string | null;
+  kind: "synced" | "plain" | "instrumental" | "none" | string;
+  lines: LyricLine[];
+  plain: string | null;
+  offsetMs: number;
+  fetchedAt: number;
+}
+
+export interface LocalFolder {
+  path: string;
+  addedAt: number;
+  trackCount: number;
+}
+
+export interface ScanSummary {
+  added: number;
+  updated: number;
+  removed: number;
+  total: number;
+}
+
 export type NavRoute =
   | { kind: "home" }
   | { kind: "search"; query?: string }
@@ -211,6 +239,7 @@ export type NavRoute =
   | { kind: "album"; id: string }
   | { kind: "artist"; id: string }
   | { kind: "remotePlaylist"; id: string }
+  | { kind: "lyrics" }
   | { kind: "settings"; section?: "appearance" | "audio" | "ytm" | "system" };
 
 export type RightDrawerTab = "queue" | "lyrics" | "fx";

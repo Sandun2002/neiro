@@ -8,6 +8,7 @@
   import Sidebar from "$lib/components/Sidebar.svelte";
   import Titlebar from "$lib/components/Titlebar.svelte";
   import ToastHost from "$lib/components/ToastHost.svelte";
+  import { listenLocalLibrary } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
@@ -15,6 +16,7 @@
   import ArtistView from "$lib/views/ArtistView.svelte";
   import HomeView from "$lib/views/HomeView.svelte";
   import LibraryView from "$lib/views/LibraryView.svelte";
+  import LyricsView from "$lib/views/LyricsView.svelte";
   import PlaylistView from "$lib/views/PlaylistView.svelte";
   import RemotePlaylistView from "$lib/views/RemotePlaylistView.svelte";
   import SearchView from "$lib/views/SearchView.svelte";
@@ -35,10 +37,18 @@
 
   onMount(() => {
     let unlisten: (() => void) | undefined;
+    let unlistenLocal: (() => void) | undefined;
 
-    void Promise.all([appStore.init(), libraryStore.refreshOverview()])
-      .then(([stopListener]) => {
+    void Promise.all([
+      appStore.init(),
+      libraryStore.refreshOverview(),
+      listenLocalLibrary(() => {
+        void libraryStore.refreshLocal();
+      }),
+    ])
+      .then(([stopListener, _overview, stopLocalListener]) => {
         unlisten = stopListener;
+        unlistenLocal = stopLocalListener;
         playerStore.syncWithSettings();
       })
       .finally(() => {
@@ -78,6 +88,7 @@
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       unlisten?.();
+      unlistenLocal?.();
     };
   });
 </script>
@@ -112,6 +123,8 @@
           <ArtistView browseId={appStore.route.id} />
         {:else if appStore.route.kind === "remotePlaylist"}
           <RemotePlaylistView browseId={appStore.route.id} />
+        {:else if appStore.route.kind === "lyrics"}
+          <LyricsView />
         {:else if appStore.route.kind === "settings"}
           <SettingsView />
         {/if}

@@ -30,16 +30,20 @@
 >
   <!-- Left: Current Track -->
   <div class="flex items-center gap-3 min-w-0">
-    <div
-      class="size-12 shrink-0 rounded-xl overflow-hidden border border-white/10 grid place-items-center relative"
+    <button
+      type="button"
+      onclick={() => appStore.navigate({ kind: "lyrics" })}
+      class="size-12 shrink-0 rounded-xl overflow-hidden border border-white/10 grid place-items-center relative group hover:border-[var(--accent)]/50 transition"
       style="background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 20%, var(--bg-2)), color-mix(in srgb, var(--accent-2) 18%, var(--bg-1)));"
+      title="Open Immersive Lyrics Stage"
+      aria-label="Open Lyrics Stage"
     >
       {#if track?.coverUrl}
         <img src={track.coverUrl} alt={track.title} class="size-full object-cover" />
       {:else}
         <Icon name="disc" size={20} class="text-[var(--accent)] opacity-80" />
       {/if}
-    </div>
+    </button>
 
     {#if track}
       <div class="min-w-0">

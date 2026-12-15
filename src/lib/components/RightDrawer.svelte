@@ -4,6 +4,7 @@
   import { playerStore } from "$lib/stores/player.svelte";
   import { formatArtists, formatDurationMs } from "$lib/utils/format";
   import Icon from "./Icon.svelte";
+  import LyricsPanel from "./LyricsPanel.svelte";
 
   const fx = $derived(appStore.settings.effects);
   const tab = $derived(appStore.rightDrawer);
@@ -123,17 +124,7 @@
           </div>
         </div>
       {:else if tab === "lyrics"}
-        <div class="h-full flex flex-col items-center justify-center text-center px-3 py-8">
-          <div class="size-12 rounded-2xl bg-[var(--glow)] grid place-items-center text-[var(--accent)] mb-3">
-            <Icon name="lyrics" size={22} />
-          </div>
-          <div class="font-display font-semibold text-base text-[var(--fg-0)]">
-            Synced Lyrics Stage
-          </div>
-          <p class="text-xs text-[var(--fg-2)] mt-2 leading-relaxed">
-            Phase 3 connects LRCLIB & YouTube Music lyrics directly to SQLite cache with click-to-seek and smooth word-timing highlights.
-          </p>
-        </div>
+        <LyricsPanel mode="compact" />
       {:else if tab === "fx"}
         <div class="space-y-5">
           <div class="flex items-center justify-between">

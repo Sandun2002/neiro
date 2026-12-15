@@ -9,9 +9,12 @@ import type {
   HistoryEntry,
   HomeShelf,
   LibrarySearchResult,
+  LocalFolder,
+  LyricsResult,
   PlaylistDetail,
   PlaylistSummary,
   RemotePlaylistDetail,
+  ScanSummary,
   SearchResults,
   StreamMeta,
   Track,
@@ -176,7 +179,21 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
       return { tracks: [], albums: [], artists: [], playlists: [] } as T;
     case "provider_suggest":
     case "provider_radio":
+    case "local_folders":
+    case "local_tracks":
       return [] as T;
+    case "lyrics_get":
+      return {
+        trackId: "",
+        source: null,
+        kind: "none",
+        lines: [],
+        plain: null,
+        offsetMs: 0,
+        fetchedAt: Date.now(),
+      } as T;
+    case "local_rescan":
+      return { added: 0, updated: 0, removed: 0, total: 0 } as T;
     case "ytm_account_status":
     case "ytm_account_disconnect":
       return {
@@ -241,7 +258,28 @@ export const api = {
   importYtmCookies: (rawText: string) => call<YtmAccountStatus>("ytm_import_cookies", { rawText }),
   refreshYtmAccount: () => call<YtmAccountStatus>("ytm_refresh_account"),
   disconnectYtmAccount: () => call<YtmAccountStatus>("ytm_account_disconnect"),
+
+  getLyrics: (track: Track, forceRefresh = false) =>
+    call<LyricsResult>("lyrics_get", { track, forceRefresh }),
+  setLyricsOffset: (trackId: string, offsetMs: number) =>
+    call<number>("lyrics_set_offset", { trackId, offsetMs }),
+
+  getLocalFolders: () => call<LocalFolder[]>("local_folders"),
+  pickLocalFolder: () => call<string | null>("local_pick_folder"),
+  addLocalFolder: (path: string) => call<ScanSummary>("local_add_folder", { path }),
+  removeLocalFolder: (path: string) => call<number>("local_remove_folder", { path }),
+  rescanLocal: () => call<ScanSummary>("local_rescan"),
+  getLocalTracks: () => call<Track[]>("local_tracks"),
 };
+
+export async function listenLocalLibrary(
+  handler: (summary: ScanSummary) => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<ScanSummary>("neiro:local-library", (event) => {
+    handler(event.payload);
+  });
+}
 
 export async function listenWindowState(
   handler: (state: WindowRuntimeState) => void
