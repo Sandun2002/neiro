@@ -112,6 +112,7 @@
     };
 
     const onBeforeUnload = () => {
+      playerStore.finalizeCurrentTrackPlay(false);
       playerStore.saveQueueNow();
       void appStore.flushPendingSettings();
     };

@@ -42,6 +42,7 @@ class PlayerStore {
   private lastSampleAt = 0;
   private originalQueue: Track[] = [];
   private playSeq = 0;
+  private recordedTrackSeq = -1;
   private autoRetryCount = 0;
   private pauseRequestedDuringLoad = false;
   private trackCpn = "";
@@ -309,6 +310,17 @@ class PlayerStore {
       .catch(() => {});
   }
 
+  finalizeCurrentTrackPlay(completed = false): void {
+    this.flushWatchtimeOnLeave();
+    if (this.currentTrack && this.currentTime >= 10 && this.recordedTrackSeq !== this.playSeq) {
+      this.recordedTrackSeq = this.playSeq;
+      const prev = this.currentTrack;
+      const ms = Math.round(this.currentTime * 1000);
+      const skipped = !completed && this.duration > 0 && this.currentTime < this.duration * 0.6;
+      void api.recordPlay(prev, ms, skipped).then(() => libraryStore.refreshOverview());
+    }
+  }
+
   async playTrack(
     track: Track,
     newQueue?: Track[],
@@ -316,13 +328,7 @@ class PlayerStore {
     targetIndex?: number,
     sourceKey?: string
   ): Promise<void> {
-    this.flushWatchtimeOnLeave();
-    if (this.currentTrack && this.currentTime >= 10) {
-      const prev = this.currentTrack;
-      const ms = Math.round(this.currentTime * 1000);
-      const skipped = this.duration > 0 && this.currentTime < this.duration * 0.6;
-      void api.recordPlay(prev, ms, skipped).then(() => libraryStore.refreshOverview());
-    }
+    this.finalizeCurrentTrackPlay(false);
 
     this.engine.pause();
     this.isPlaying = false;
@@ -595,6 +601,9 @@ class PlayerStore {
             // Fall through to clean stop if radio lookup fails
           }
         }
+        if (fromEnded) {
+          this.finalizeCurrentTrackPlay(true);
+        }
         this.isPlaying = false;
         this.syncMediaSessionPlayback();
         this.syncPresence();
@@ -628,6 +637,18 @@ class PlayerStore {
     this.syncMediaPositionState();
     this.syncPresence();
     this.scheduleQueueSave();
+  }
+
+  async seekAndPlay(seconds: number): Promise<void> {
+    if (!this.currentTrack) return;
+    if (!this.engine.src || this.engine.hasError || this.engine.readyState === 0) {
+      await this.playTrack(this.currentTrack, undefined, seconds, this.queueIndex);
+    } else {
+      this.seek(seconds);
+      if (!this.isPlaying) {
+        await this.engine.play().catch(() => {});
+      }
+    }
   }
 
   setVolume(volume: number): void {

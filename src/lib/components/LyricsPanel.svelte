@@ -79,6 +79,12 @@
     }
   });
 
+  $effect(() => {
+    return () => {
+      if (scrollPauseTimer) clearTimeout(scrollPauseTimer);
+    };
+  });
+
   function onUserScroll() {
     userScrolling = true;
     if (scrollPauseTimer) clearTimeout(scrollPauseTimer);
@@ -97,14 +103,18 @@
   function seekToLine(timeMs: number) {
     if (!lyrics) return;
     const targetSec = Math.max(0, (timeMs - lyrics.offsetMs) / 1000);
-    playerStore.seek(targetSec);
+    void playerStore.seekAndPlay(targetSec);
   }
 
   async function nudgeOffset(deltaMs: number) {
     if (!lyrics || !track) return;
     const next = deltaMs === 0 ? 0 : lyrics.offsetMs + deltaMs;
-    const saved = await api.setLyricsOffset(track.id, next);
-    lyrics = { ...lyrics, offsetMs: saved };
+    try {
+      const saved = await api.setLyricsOffset(track.id, next);
+      lyrics = { ...lyrics, offsetMs: saved };
+    } catch (err) {
+      appStore.toast(`Failed to save lyrics offset: ${String(err)}`, "warning");
+    }
   }
 </script>
 
