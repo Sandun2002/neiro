@@ -39,6 +39,7 @@ class PlayerStore {
   private loudnessSamples: number[] = [];
   private loudnessSavedForTrack: string | null = null;
   private lastSampleAt = 0;
+  private originalQueue: Track[] = [];
   private playSeq = 0;
   private autoRetryCount = 0;
   private trackCpn = "";
@@ -307,14 +308,24 @@ class PlayerStore {
     }
 
     if (newQueue) {
-      this.queue = newQueue;
-      this.queueIndex = newQueue.findIndex((t) => t.id === track.id);
+      this.originalQueue = [...newQueue];
+      if (this.shuffle && newQueue.length > 1) {
+        const rest = this.fisherYates(newQueue.filter((t) => t.id !== track.id));
+        this.queue = [track, ...rest];
+        this.queueIndex = 0;
+      } else {
+        this.queue = [...newQueue];
+        this.queueIndex = Math.max(0, this.queue.findIndex((t) => t.id === track.id));
+      }
     } else if (this.queueIndex === -1 || this.queue[this.queueIndex]?.id !== track.id) {
       const idx = this.queue.findIndex((t) => t.id === track.id);
       if (idx >= 0) {
         this.queueIndex = idx;
       } else {
         this.queue = [track, ...this.queue];
+        if (this.originalQueue.length > 0 && !this.originalQueue.some((t) => t.id === track.id)) {
+          this.originalQueue = [track, ...this.originalQueue];
+        }
         this.queueIndex = 0;
       }
     }
@@ -459,11 +470,7 @@ class PlayerStore {
     }
 
     let nextIdx = this.queueIndex + 1;
-    if (this.shuffle && this.queue.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * this.queue.length);
-      } while (nextIdx === this.queueIndex);
-    } else if (nextIdx >= this.queue.length) {
+    if (nextIdx >= this.queue.length) {
       if (this.repeat === "all") {
         nextIdx = 0;
       } else {
@@ -513,8 +520,42 @@ class PlayerStore {
     await appStore.updateSettings({ muted });
   }
 
+  private fisherYates(items: Track[]): Track[] {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
   toggleShuffle(): void {
-    this.shuffle = !this.shuffle;
+    const nextShuffle = !this.shuffle;
+    this.shuffle = nextShuffle;
+
+    if (this.queue.length <= 1) return;
+
+    const current = this.currentTrack ?? this.queue[this.queueIndex];
+    if (nextShuffle) {
+      if (this.originalQueue.length === 0) {
+        this.originalQueue = [...this.queue];
+      }
+      if (current) {
+        const rest = this.fisherYates(this.queue.filter((t) => t.id !== current.id));
+        this.queue = [current, ...rest];
+        this.queueIndex = 0;
+      } else {
+        this.queue = this.fisherYates(this.queue);
+        this.queueIndex = 0;
+      }
+    } else if (this.originalQueue.length > 0) {
+      this.queue = [...this.originalQueue];
+      this.queueIndex = current
+        ? Math.max(0, this.queue.findIndex((t) => t.id === current.id))
+        : 0;
+    }
+
+    this.warmUpcomingTrack();
   }
 
   cycleRepeat(): void {

@@ -18,12 +18,12 @@
   }
 </script>
 
-<div class="space-y-6 pb-8">
+<div class="max-w-6xl mx-auto space-y-6 pb-8">
   <div class="flex flex-wrap items-center justify-between gap-4">
     <div>
       <h1 class="font-display text-2xl font-bold text-[var(--fg-0)]">Offline Downloads</h1>
       <p class="text-xs text-[var(--fg-2)] mt-1">
-        Saved tracks play offline via <code class="font-mono-num">neiro-media://local/</code> with zero network calls.
+        Saved tracks play offline anytime with no internet connection.
       </p>
     </div>
 
@@ -126,7 +126,7 @@
     </h2>
 
     {#if downloadsStore.completedItems.length === 0}
-      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg">
+      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg mx-auto my-8">
         <Icon name="download" size={28} class="mx-auto text-[var(--accent)] mb-2 opacity-80" />
         <div class="text-sm font-semibold text-[var(--fg-0)]">No offline downloads yet</div>
         <p class="text-xs text-[var(--fg-2)] mt-1">

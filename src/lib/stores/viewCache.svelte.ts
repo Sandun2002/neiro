@@ -6,6 +6,7 @@ import type {
   LibrarySearchResult,
   NavRoute,
   RemotePlaylistDetail,
+  RemotePlaylistSummary,
   SearchResults,
 } from "$lib/types";
 
@@ -70,6 +71,14 @@ class ViewCacheStore {
 
   artists = $state<Record<string, ArtistDetail>>({});
   private artistOrder: string[] = [];
+
+  ytmPlaylists = $state<RemotePlaylistSummary[]>([]);
+  ytmPlaylistsAuthKey = $state<string | null>(null);
+  ytmPlaylistsLoading = $state(false);
+
+  ytmLiked = $state<RemotePlaylistDetail | null>(null);
+  ytmLikedAuthKey = $state<string | null>(null);
+  ytmLikedLoading = $state(false);
 
   private scrollPositions = new Map<string, number>();
 
@@ -159,6 +168,69 @@ class ViewCacheStore {
   setArtist(id: string, detail: ArtistDetail): void {
     this.artistOrder = [...this.artistOrder.filter((k) => k !== id), id];
     this.artists = pruneRecord({ ...this.artists, [id]: detail }, this.artistOrder, 30);
+  }
+
+  async loadYtmPlaylists(authKey: string, force = false): Promise<void> {
+    if (!authKey.startsWith("true:")) {
+      this.ytmPlaylists = [];
+      this.ytmPlaylistsAuthKey = authKey;
+      return;
+    }
+    if (!force && this.ytmPlaylistsAuthKey === authKey && this.ytmPlaylists.length > 0) {
+      return;
+    }
+    if (this.ytmPlaylistsLoading) return;
+    this.ytmPlaylistsLoading = true;
+    try {
+      const list = await api.getLibraryPlaylists();
+      this.ytmPlaylists = list;
+      this.ytmPlaylistsAuthKey = authKey;
+    } catch {
+      // Keep any previously loaded playlists on transient error
+    } finally {
+      this.ytmPlaylistsLoading = false;
+    }
+  }
+
+  async loadYtmLiked(authKey: string, force = false): Promise<void> {
+    if (!authKey.startsWith("true:")) {
+      this.ytmLiked = null;
+      this.ytmLikedAuthKey = authKey;
+      return;
+    }
+    if (!force && this.ytmLikedAuthKey === authKey && this.ytmLiked !== null) {
+      return;
+    }
+    if (this.ytmLikedLoading) return;
+    this.ytmLikedLoading = true;
+    try {
+      const first = await api.getRemotePlaylist("LM");
+      this.ytmLiked = first;
+      this.ytmLikedAuthKey = authKey;
+
+      let token = first.continuation;
+      const seen = new Set<string>();
+      let pageCount = 0;
+      while (token && pageCount < 25) {
+        if (seen.has(token)) break;
+        seen.add(token);
+        pageCount += 1;
+        await new Promise((r) => setTimeout(r, 320));
+        if (this.ytmLikedAuthKey !== authKey || !this.ytmLiked) break;
+        const page = await api.getRemotePlaylistPage(token, this.ytmLiked.coverUrl);
+        if (page.tracks.length === 0 && !page.continuation) break;
+        this.ytmLiked = {
+          ...this.ytmLiked,
+          tracks: [...this.ytmLiked.tracks, ...page.tracks],
+          continuation: page.continuation,
+        };
+        token = page.continuation;
+      }
+    } catch {
+      // Keep already-fetched liked tracks
+    } finally {
+      this.ytmLikedLoading = false;
+    }
   }
 }
 

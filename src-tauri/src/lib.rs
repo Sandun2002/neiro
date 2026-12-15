@@ -205,6 +205,7 @@ pub fn run() {
             commands::provider_artist,
             commands::provider_playlist,
             commands::provider_playlist_continuation,
+            commands::provider_library_playlists,
             commands::provider_radio,
             commands::player_resolve_stream,
             commands::player_warm_stream,

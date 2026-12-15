@@ -54,35 +54,31 @@
   });
 </script>
 
-<div class="space-y-8 pb-8">
-  <!-- Hero Greeting & Premium Banner -->
-  <section class="relative overflow-hidden rounded-3xl border border-[var(--border-subtle)] p-6 sm:p-8 glass-surface">
+<div class="max-w-6xl mx-auto space-y-7 pb-8">
+  <!-- Editorial Header & Account Card -->
+  <section class="relative overflow-hidden rounded-3xl border border-[var(--border-subtle)] p-6 glass-surface">
     <div
-      class="ambient-orb pointer-events-none absolute -top-24 -right-24 size-72 rounded-full blur-3xl opacity-45"
+      class="ambient-orb pointer-events-none absolute -top-24 -right-24 size-72 rounded-full blur-3xl opacity-35"
       style="background: radial-gradient(circle, var(--accent), var(--accent-2), transparent 70%);"
     ></div>
 
     <div class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
       <div class="max-w-xl">
-        <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-[11px] font-medium bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--accent)] mb-3">
-          <Icon name="sparkles" size={12} />
-          <span>Neiro Engine v{appStore.appInfo?.version ?? "0.1.0"} · Rust InnerTube + Web Audio</span>
-        </div>
-        <h1 class="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[var(--fg-0)]">
+        <h1 class="font-display text-3xl font-bold tracking-tight text-[var(--fg-0)]">
           {greeting}
         </h1>
-        <p class="text-sm text-[var(--fg-1)] mt-2 leading-relaxed">
-          Stream directly from YouTube Music with native Rust InnerTube, Windows 11 Mica, SQLite WAL persistence, and a 10-band Web Audio DSP chain.
+        <p class="text-sm text-[var(--fg-1)] mt-1.5 leading-relaxed">
+          Your YouTube Music feed, playlists, and local collection in one place.
         </p>
 
-        <div class="flex flex-wrap items-center gap-2.5 mt-5">
+        <div class="flex flex-wrap items-center gap-2.5 mt-4">
           <button
             type="button"
             onclick={() => appStore.navigate({ kind: "search" })}
             class="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition shadow-lg"
           >
             <Icon name="search" size={14} />
-            <span>Search YouTube Music</span>
+            <span>Search</span>
           </button>
           <button
             type="button"
@@ -97,8 +93,8 @@
             onclick={() => void loadHomeFeed()}
             class="inline-flex items-center gap-2 h-9 px-3.5 rounded-xl text-xs font-medium bg-white/[0.04] hover:bg-white/[0.09] border border-[var(--border-subtle)] text-[var(--fg-1)] transition"
           >
-            <Icon name="sparkles" size={13} />
-            <span>Refresh Feed</span>
+            <Icon name="refresh" size={13} />
+            <span>Refresh</span>
           </button>
         </div>
       </div>
@@ -180,7 +176,7 @@
             Liked Songs
           </div>
           <div class="text-xs text-[var(--fg-2)]">
-            {libraryStore.likedTracks.length} saved tracks
+            {viewCache.ytmLiked?.tracks.length || libraryStore.likedTracks.length} saved tracks
           </div>
         </div>
       </button>

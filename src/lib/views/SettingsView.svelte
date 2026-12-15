@@ -118,11 +118,11 @@
   }
 </script>
 
-<div class="max-w-4xl space-y-8 pb-12">
+<div class="max-w-4xl mx-auto space-y-8 pb-12">
   <div>
     <h1 class="font-display text-2xl font-bold text-[var(--fg-0)]">Settings</h1>
     <p class="text-xs text-[var(--fg-2)] mt-1">
-      Every change persists immediately to Neiro's local SQLite database.
+      Customize appearance, audio playback, cache limits, and your YouTube Music account.
     </p>
   </div>
 
@@ -249,38 +249,48 @@
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.mica}
+        disabled={!info?.micaSupported}
+        onclick={() => void appStore.updateSettings({ mica: !s.mica })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] disabled:opacity-50 text-left transition"
+      >
         <div>
           <div class="text-xs font-medium text-[var(--fg-0)]">Windows 11 Mica Backdrop</div>
           <div class="text-[11px] text-[var(--fg-2)]">
             {info?.micaSupported ? "Supported on this Windows build" : "Requires Windows 11 22H2+"}
           </div>
         </div>
-        <input
-          type="checkbox"
-          checked={s.mica}
-          disabled={!info?.micaSupported}
-          onchange={(e) =>
-            void appStore.updateSettings({ mica: (e.currentTarget as HTMLInputElement).checked })}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.mica
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
 
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.reduceMotion}
+        onclick={() => void appStore.updateSettings({ reduceMotion: !s.reduceMotion })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <div>
           <div class="text-xs font-medium text-[var(--fg-0)]">Reduce Motion</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Disable ambient orb & transitions</div>
+          <div class="text-[11px] text-[var(--fg-2)]">Disable ambient glow & animations</div>
         </div>
-        <input
-          type="checkbox"
-          checked={s.reduceMotion}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              reduceMotion: (e.currentTarget as HTMLInputElement).checked,
-            })}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.reduceMotion
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
     </div>
   </section>
 
@@ -293,7 +303,7 @@
           <span>YouTube Music & Premium</span>
         </h2>
         <p class="text-xs text-[var(--fg-2)] mt-0.5">
-          Native Rust InnerTube session with isolated WebView2 login or cookies.txt import for 256kbps Premium streams.
+          Connect your YouTube Music account for personalized feeds, playlists, and high-bitrate playback.
         </p>
       </div>
       <span
@@ -435,44 +445,57 @@
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.ytmStreamWithAccount}
+        onclick={() =>
+          void appStore.updateSettings({ ytmStreamWithAccount: !s.ytmStreamWithAccount })}
+        class="flex items-center justify-between gap-2 p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <span class="text-xs text-[var(--fg-0)]">Stream with account</span>
-        <input
-          type="checkbox"
-          checked={s.ytmStreamWithAccount}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              ytmStreamWithAccount: (e.currentTarget as HTMLInputElement).checked,
-            })}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.ytmStreamWithAccount
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
 
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.ytmSyncLikes}
+        onclick={() => void appStore.updateSettings({ ytmSyncLikes: !s.ytmSyncLikes })}
+        class="flex items-center justify-between gap-2 p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <span class="text-xs text-[var(--fg-0)]">Sync Likes</span>
-        <input
-          type="checkbox"
-          checked={s.ytmSyncLikes}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              ytmSyncLikes: (e.currentTarget as HTMLInputElement).checked,
-            })}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.ytmSyncLikes
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
 
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.ytmReportPlays}
+        onclick={() => void appStore.updateSettings({ ytmReportPlays: !s.ytmReportPlays })}
+        class="flex items-center justify-between gap-2 p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <span class="text-xs text-[var(--fg-0)]">Report Plays</span>
-        <input
-          type="checkbox"
-          checked={s.ytmReportPlays}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              ytmReportPlays: (e.currentTarget as HTMLInputElement).checked,
-            })}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.ytmReportPlays
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
     </div>
   </section>
 
@@ -481,73 +504,91 @@
     <h2 class="font-display text-base font-semibold text-[var(--fg-0)]">Audio Pipeline & System</h2>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.normalizeVolume}
+        onclick={() =>
+          void appStore.updateSettings({ normalizeVolume: !s.normalizeVolume }).then(() => {
+            playerStore.syncWithSettings();
+          })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <div>
           <div class="text-xs font-medium text-[var(--fg-0)]">Loudness Normalization</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Target consistent LUFS across tracks</div>
+          <div class="text-[11px] text-[var(--fg-2)]">Keep playback volume consistent across tracks</div>
         </div>
-        <input
-          type="checkbox"
-          checked={s.normalizeVolume}
-          onchange={(e) => {
-            const normalizeVolume = (e.currentTarget as HTMLInputElement).checked;
-            void appStore.updateSettings({ normalizeVolume }).then(() => {
-              playerStore.syncWithSettings();
-            });
-          }}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.normalizeVolume
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
 
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.prepareUpcoming}
+        onclick={() => void appStore.updateSettings({ prepareUpcoming: !s.prepareUpcoming })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <div>
           <div class="text-xs font-medium text-[var(--fg-0)]">Pre-warm Upcoming Track</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Resolve next stream URL ahead of transition</div>
+          <div class="text-[11px] text-[var(--fg-2)]">Buffer the next song ahead of transition</div>
         </div>
-        <input
-          type="checkbox"
-          checked={s.prepareUpcoming}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              prepareUpcoming: (e.currentTarget as HTMLInputElement).checked,
-            })}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.prepareUpcoming
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
 
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.closeToTray}
+        onclick={() => void appStore.updateSettings({ closeToTray: !s.closeToTray })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <div>
           <div class="text-xs font-medium text-[var(--fg-0)]">Close to System Tray</div>
           <div class="text-[11px] text-[var(--fg-2)]">Keep audio active when window closes</div>
         </div>
-        <input
-          type="checkbox"
-          checked={s.closeToTray}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              closeToTray: (e.currentTarget as HTMLInputElement).checked,
-            })}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.closeToTray
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
 
-      <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.discordRpc}
+        onclick={() =>
+          void appStore.updateSettings({ discordRpc: !s.discordRpc }).then(() => {
+            playerStore.syncWithSettings();
+          })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
+      >
         <div>
           <div class="text-xs font-medium text-[var(--fg-0)]">Discord Rich Presence</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Broadcast current song to Discord</div>
+          <div class="text-[11px] text-[var(--fg-2)]">Show currently playing track in Discord</div>
         </div>
-        <input
-          type="checkbox"
-          checked={s.discordRpc}
-          onchange={(e) => {
-            const discordRpc = (e.currentTarget as HTMLInputElement).checked;
-            void appStore.updateSettings({ discordRpc }).then(() => {
-              playerStore.syncWithSettings();
-            });
-          }}
-          class="accent-[var(--accent)] size-4"
-        />
-      </label>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.discordRpc
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)]">

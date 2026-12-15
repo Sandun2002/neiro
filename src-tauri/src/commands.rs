@@ -11,8 +11,8 @@ use crate::lyrics;
 use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
     HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
-    PlaylistPage, PlaylistSummary, PresencePayload, RemotePlaylistDetail, ScanSummary,
-    SearchResults, StreamMeta, Track, WindowRuntimeState, YtmAccountStatus,
+    PlaylistPage, PlaylistSummary, PresencePayload, RemotePlaylistDetail, RemotePlaylistSummary,
+    ScanSummary, SearchResults, StreamMeta, Track, WindowRuntimeState, YtmAccountStatus,
 };
 use crate::presence::PresenceManager;
 use crate::window::{self, WindowManager};
@@ -263,6 +263,14 @@ pub async fn provider_playlist_continuation(
 ) -> AppResult<PlaylistPage> {
     ytm.playlist_continuation(&db, &continuation, fallback_cover.as_deref())
         .await
+}
+
+#[tauri::command]
+pub async fn provider_library_playlists(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+) -> AppResult<Vec<RemotePlaylistSummary>> {
+    ytm.library_playlists(&db).await
 }
 
 #[tauri::command]

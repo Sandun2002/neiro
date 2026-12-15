@@ -19,6 +19,7 @@ import type {
   PlaylistSummary,
   PresencePayload,
   RemotePlaylistDetail,
+  RemotePlaylistSummary,
   ScanSummary,
   SearchResults,
   StreamMeta,
@@ -90,7 +91,7 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
     case "app_get_info":
       return {
         name: "Neiro",
-        version: "0.1.6",
+        version: "0.1.7",
         platform: "browser-preview",
         micaSupported: false,
         cpuThreads: navigator.hardwareConcurrency || 8,
@@ -219,6 +220,8 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
       } as T;
     case "provider_playlist_continuation":
       return { tracks: [], continuation: null } as T;
+    case "provider_library_playlists":
+      return [] as T;
     case "cache_get_stats":
     case "cache_clear":
       return { totalBytes: 0, trackCount: 0 } as T;
@@ -268,6 +271,7 @@ export const api = {
       continuation,
       fallbackCover: fallbackCover ?? null,
     }),
+  getLibraryPlaylists: () => call<RemotePlaylistSummary[]>("provider_library_playlists"),
   getRadio: (videoId: string) => call<Track[]>("provider_radio", { videoId }),
 
   resolveStream: (videoId: string) => call<StreamMeta>("player_resolve_stream", { videoId }),

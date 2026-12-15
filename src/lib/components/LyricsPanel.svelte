@@ -176,7 +176,7 @@
           title="Refetch lyrics"
           aria-label="Refetch lyrics"
         >
-          <Icon name="sparkles" size={13} />
+          <Icon name="refresh" size={13} />
         </button>
 
         {#if mode === "compact"}

@@ -4,6 +4,7 @@
   import { appStore } from "$lib/stores/app.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
+  import { viewCache } from "$lib/stores/viewCache.svelte";
   import { formatArtists, formatDurationMs } from "$lib/utils/format";
 
   type LibTab = "playlists" | "liked" | "history" | "local";
@@ -11,6 +12,22 @@
   const activeTab = $derived<LibTab>(
     appStore.route.kind === "library" && appStore.route.tab ? appStore.route.tab : "playlists"
   );
+
+  $effect(() => {
+    const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
+    if (appStore.ytmAccount.signedIn) {
+      void viewCache.loadYtmPlaylists(authKey);
+      void viewCache.loadYtmLiked(authKey);
+    }
+  });
+
+  const combinedLikedTracks = $derived.by(() => {
+    const remote = viewCache.ytmLiked?.tracks ?? [];
+    if (remote.length === 0) return libraryStore.likedTracks;
+    const seen = new Set(remote.map((t) => t.id));
+    const localOnly = libraryStore.likedTracks.filter((t) => !seen.has(t.id));
+    return [...localOnly, ...remote];
+  });
 
   let localFilter = $state("");
   let showManualPath = $state(false);
@@ -38,12 +55,12 @@
   }
 </script>
 
-<div class="space-y-6 pb-8">
+<div class="max-w-6xl mx-auto space-y-6 pb-8">
   <div class="flex flex-wrap items-center justify-between gap-4">
     <div>
       <h1 class="font-display text-2xl font-bold text-[var(--fg-0)]">Your Library</h1>
       <p class="text-xs text-[var(--fg-2)] mt-1">
-        Stored locally in SQLite WAL for zero-latency startup.
+        Your playlists, liked tracks, listening history, and local music folders.
       </p>
     </div>
 
@@ -55,7 +72,7 @@
           onclick={() => void libraryStore.rescanLocal()}
           class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-[var(--fg-0)] disabled:opacity-40 transition"
         >
-          <Icon name="sparkles" size={14} />
+          <Icon name="refresh" size={14} />
           <span>{libraryStore.scanningLocal ? "Scanning..." : "Rescan"}</span>
         </button>
         <button
@@ -101,8 +118,8 @@
   </div>
 
   {#if activeTab === "playlists"}
-    {#if libraryStore.playlists.length === 0}
-      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg">
+    {#if libraryStore.playlists.length === 0 && viewCache.ytmPlaylists.length === 0 && !viewCache.ytmPlaylistsLoading}
+      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg mx-auto my-8">
         <Icon name="library" size={28} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
         <div class="text-sm font-semibold text-[var(--fg-0)]">No playlists yet</div>
         <p class="text-xs text-[var(--fg-2)] mt-1">
@@ -118,54 +135,151 @@
         </button>
       </div>
     {:else}
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-        {#each libraryStore.playlists as pl (pl.id)}
-          <button
-            type="button"
-            onclick={() => appStore.navigate({ kind: "playlist", id: pl.id })}
-            class="card-surface rounded-2xl p-4 text-left transition group space-y-3"
-          >
-            <div
-              class="aspect-square w-full rounded-xl grid place-items-center font-display text-3xl font-bold text-[var(--fg-0)] border border-white/10"
-              style="background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 28%, var(--bg-2)), color-mix(in srgb, var(--accent-2) 26%, var(--bg-3)));"
-            >
-              {pl.name.slice(0, 1).toUpperCase()}
+      <div class="space-y-6">
+        {#if viewCache.ytmPlaylists.length > 0}
+          <section class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+                YouTube Music Playlists ({viewCache.ytmPlaylists.length})
+              </h2>
+              <button
+                type="button"
+                onclick={() => {
+                  const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
+                  void viewCache.loadYtmPlaylists(authKey, true);
+                }}
+                class="inline-flex items-center gap-1.5 text-xs text-[var(--fg-2)] hover:text-[var(--fg-0)] transition"
+              >
+                <Icon name="refresh" size={12} />
+                <span>Sync</span>
+              </button>
             </div>
-            <div>
-              <div class="text-sm font-semibold text-[var(--fg-0)] truncate group-hover:text-[var(--accent)] transition">
-                {pl.name}
-              </div>
-              <div class="text-xs text-[var(--fg-2)] mt-0.5">
-                {pl.trackCount} {pl.trackCount === 1 ? "track" : "tracks"} · {formatDurationMs(pl.totalDurationMs)}
-              </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+              {#each viewCache.ytmPlaylists as ypl (ypl.id)}
+                <button
+                  type="button"
+                  onclick={() => appStore.navigate({ kind: "remotePlaylist", id: ypl.id })}
+                  class="card-surface rounded-2xl p-3.5 text-left transition group space-y-3"
+                >
+                  <div class="aspect-square w-full rounded-xl overflow-hidden bg-white/[0.05] border border-white/10 grid place-items-center">
+                    {#if ypl.coverUrl}
+                      <img src={ypl.coverUrl} alt={ypl.title} loading="lazy" class="size-full object-cover group-hover:scale-[1.03] transition duration-300" />
+                    {:else}
+                      <Icon name="library" size={28} class="text-[var(--fg-2)]" />
+                    {/if}
+                  </div>
+                  <div>
+                    <div class="text-sm font-semibold text-[var(--fg-0)] truncate group-hover:text-[var(--accent)] transition">
+                      {ypl.title}
+                    </div>
+                    <div class="text-xs text-[var(--fg-2)] truncate mt-0.5">
+                      {ypl.author ?? "YouTube Music"}
+                    </div>
+                  </div>
+                </button>
+              {/each}
             </div>
-          </button>
-        {/each}
+          </section>
+        {/if}
+
+        {#if libraryStore.playlists.length > 0}
+          <section class="space-y-3">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+              Local Playlists ({libraryStore.playlists.length})
+            </h2>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+              {#each libraryStore.playlists as pl (pl.id)}
+                <button
+                  type="button"
+                  onclick={() => appStore.navigate({ kind: "playlist", id: pl.id })}
+                  class="card-surface rounded-2xl p-4 text-left transition group space-y-3"
+                >
+                  <div
+                    class="aspect-square w-full rounded-xl grid place-items-center font-display text-3xl font-bold text-[var(--fg-0)] border border-white/10"
+                    style="background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 28%, var(--bg-2)), color-mix(in srgb, var(--accent-2) 26%, var(--bg-3)));"
+                  >
+                    {pl.name.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div>
+                    <div class="text-sm font-semibold text-[var(--fg-0)] truncate group-hover:text-[var(--accent)] transition">
+                      {pl.name}
+                    </div>
+                    <div class="text-xs text-[var(--fg-2)] mt-0.5">
+                      {pl.trackCount} {pl.trackCount === 1 ? "track" : "tracks"} · {formatDurationMs(pl.totalDurationMs)}
+                    </div>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          </section>
+        {/if}
       </div>
     {/if}
   {:else if activeTab === "liked"}
-    {#if libraryStore.likedTracks.length === 0}
-      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg">
+    {#if viewCache.ytmLikedLoading && combinedLikedTracks.length === 0}
+      <div class="space-y-2 py-4">
+        {#each Array(6) as _}
+          <div class="h-12 rounded-xl bg-white/[0.04] animate-pulse"></div>
+        {/each}
+      </div>
+    {:else if combinedLikedTracks.length === 0}
+      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg mx-auto my-8">
         <Icon name="heart" size={28} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
         <div class="text-sm font-semibold text-[var(--fg-0)]">No liked songs yet</div>
         <p class="text-xs text-[var(--fg-2)] mt-1">
-          Songs you like in Neiro sync with YouTube Music when signed in.
+          Songs you like in Neiro or YouTube Music appear here automatically.
         </p>
       </div>
     {:else}
-      <div class="space-y-1">
-        {#each libraryStore.likedTracks as track, idx (`${track.id}-${idx}`)}
-          <TrackRow {track} index={idx} queue={libraryStore.likedTracks} />
-        {/each}
+      <div class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 text-xs text-[var(--fg-2)]">
+            <span>{combinedLikedTracks.length} liked songs</span>
+            {#if viewCache.ytmLikedLoading}
+              <span class="inline-flex items-center gap-1.5 text-[var(--accent)]">
+                <span class="size-2.5 rounded-full border border-[var(--accent)] border-t-transparent animate-spin"></span>
+                <span>Syncing…</span>
+              </span>
+            {/if}
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              onclick={() => void playerStore.playTrack(combinedLikedTracks[0], combinedLikedTracks)}
+              class="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
+            >
+              <Icon name="play" size={12} />
+              <span>Play</span>
+            </button>
+            <button
+              type="button"
+              onclick={() => {
+                playerStore.shuffle = true;
+                const idx = Math.floor(Math.random() * combinedLikedTracks.length);
+                void playerStore.playTrack(combinedLikedTracks[idx], combinedLikedTracks);
+              }}
+              class="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl text-xs font-medium bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--fg-0)] hover:bg-white/[0.11] transition"
+            >
+              <Icon name="shuffle" size={12} />
+              <span>Shuffle</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          {#each combinedLikedTracks as track, idx (`${track.id}-${idx}`)}
+            <TrackRow {track} index={idx} queue={combinedLikedTracks} />
+          {/each}
+        </div>
       </div>
     {/if}
   {:else if activeTab === "history"}
     {#if libraryStore.history.length === 0}
-      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg">
+      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg mx-auto my-8">
         <Icon name="clock" size={28} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
         <div class="text-sm font-semibold text-[var(--fg-0)]">Listening history is empty</div>
         <p class="text-xs text-[var(--fg-2)] mt-1">
-          Completed and skipped plays are logged locally in SQLite.
+          Recently played tracks will appear here.
         </p>
       </div>
     {:else}

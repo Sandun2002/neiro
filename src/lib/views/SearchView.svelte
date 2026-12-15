@@ -20,6 +20,7 @@
   let localResults = $derived(viewCache.searchLocalResults);
   let searching = $state(false);
   let searchError = $state<string | null>(null);
+  let searchSeq = 0;
 
   async function executeSearch(q: string, tab: FilterTab, force = false) {
     const clean = q.trim();
@@ -27,6 +28,7 @@
     viewCache.searchTab = tab;
 
     if (!clean) {
+      searchSeq += 1;
       viewCache.searchRemoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
       viewCache.searchLocalResults = { tracks: [], playlists: [] };
       viewCache.searchLastExecuted = "";
@@ -39,25 +41,41 @@
       return;
     }
 
+    const seq = ++searchSeq;
     searching = true;
     searchError = null;
     try {
       if (tab === "local") {
-        viewCache.searchLocalResults = await api.searchLibrary(clean);
+        const locRes = await api.searchLibrary(clean);
+        if (seq !== searchSeq) return;
+        viewCache.searchLocalResults = locRes;
+        viewCache.searchLastExecuted = cacheKey;
       } else {
         const filterParam = tab === "all" ? undefined : tab;
-        const [ytmRes, locRes] = await Promise.all([
+        const [ytmSettled, locSettled] = await Promise.allSettled([
           api.search(clean, filterParam),
           api.searchLibrary(clean),
         ]);
-        viewCache.searchRemoteResults = ytmRes;
-        viewCache.searchLocalResults = locRes;
+        if (seq !== searchSeq) return;
+
+        if (locSettled.status === "fulfilled") {
+          viewCache.searchLocalResults = locSettled.value;
+        }
+        if (ytmSettled.status === "fulfilled") {
+          viewCache.searchRemoteResults = ytmSettled.value;
+          viewCache.searchLastExecuted = cacheKey;
+        } else {
+          searchError = String(ytmSettled.reason);
+        }
       }
-      viewCache.searchLastExecuted = cacheKey;
     } catch (err) {
-      searchError = String(err);
+      if (seq === searchSeq) {
+        searchError = String(err);
+      }
     } finally {
-      searching = false;
+      if (seq === searchSeq) {
+        searching = false;
+      }
     }
   }
 
@@ -109,7 +127,7 @@
   }
 </script>
 
-<div class="space-y-6 pb-8">
+<div class="max-w-5xl mx-auto space-y-6 pb-8">
   <div class="space-y-3">
     <h1 class="font-display text-2xl font-bold text-[var(--fg-0)]">Search</h1>
     <div class="relative max-w-2xl">
@@ -171,11 +189,11 @@
   </div>
 
   {#if !query.trim()}
-    <div class="glass-surface rounded-2xl p-8 text-center max-w-xl">
-      <Icon name="search" size={26} class="mx-auto text-[var(--accent)] mb-2 opacity-80" />
+    <div class="glass-surface rounded-2xl p-10 text-center max-w-lg mx-auto my-8">
+      <Icon name="search" size={26} class="mx-auto text-[var(--accent)] mb-2.5 opacity-80" />
       <div class="text-sm font-semibold text-[var(--fg-0)]">Search YouTube Music & Local Library</div>
       <p class="text-xs text-[var(--fg-2)] mt-1.5 leading-relaxed">
-        Type any song, artist, album, or playlist name above. Click any track to stream immediately through Neiro's Web Audio DSP chain.
+        Find songs, artists, albums, or playlists. Click any track to start playing right away.
       </p>
     </div>
   {:else if searching}
@@ -185,9 +203,19 @@
       {/each}
     </div>
   {:else if searchError}
-    <div class="glass-surface rounded-2xl p-6 max-w-xl">
-      <div class="text-sm font-semibold text-rose-300">Search error</div>
-      <p class="text-xs text-[var(--fg-2)] mt-1">{searchError}</p>
+    <div class="glass-surface rounded-2xl p-6 max-w-xl mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <div class="text-sm font-semibold text-rose-300">Search error</div>
+        <p class="text-xs text-[var(--fg-2)] mt-1">{searchError}</p>
+      </div>
+      <button
+        type="button"
+        onclick={() => void executeSearch(query, activeTab, true)}
+        class="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
+      >
+        <Icon name="refresh" size={12} />
+        <span>Retry</span>
+      </button>
     </div>
   {:else if activeTab === "local"}
     {#if localResults.tracks.length === 0 && localResults.playlists.length === 0}

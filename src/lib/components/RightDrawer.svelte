@@ -71,8 +71,12 @@
                 Now Playing
               </div>
               <div class="card-surface rounded-xl p-2.5 flex items-center gap-3">
-                <div class="size-10 rounded-lg bg-[var(--glow)] grid place-items-center shrink-0">
-                  <Icon name="music" size={16} class="text-[var(--accent)]" />
+                <div class="size-10 rounded-lg overflow-hidden bg-[var(--glow)] grid place-items-center shrink-0 border border-white/10">
+                  {#if playerStore.currentTrack.coverUrl}
+                    <img src={playerStore.currentTrack.coverUrl} alt={playerStore.currentTrack.title} class="size-full object-cover" />
+                  {:else}
+                    <Icon name="music" size={16} class="text-[var(--accent)]" />
+                  {/if}
                 </div>
                 <div class="min-w-0 flex-1">
                   <div class="text-sm font-medium text-[var(--fg-0)] truncate">
@@ -91,13 +95,18 @@
               <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
                 Up Next ({Math.max(0, playerStore.queue.length - Math.max(0, playerStore.queueIndex + 1))})
               </span>
+              {#if playerStore.shuffle}
+                <span class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--glow)] text-[var(--accent)]">
+                  Shuffled
+                </span>
+              {/if}
             </div>
             {#if playerStore.queue.length === 0}
               <div class="rounded-2xl border border-dashed border-[var(--border-subtle)] p-6 text-center">
                 <Icon name="queue" size={24} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
                 <div class="text-sm font-medium text-[var(--fg-1)]">Queue is empty</div>
                 <p class="text-xs text-[var(--fg-2)] mt-1">
-                  Tracks from YouTube Music, mixes, and your local folders will queue here in Phase 2.
+                  Play a song, album, or playlist to build your queue.
                 </p>
               </div>
             {:else}

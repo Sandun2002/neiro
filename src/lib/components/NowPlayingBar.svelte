@@ -70,7 +70,7 @@
       <div class="min-w-0">
         <div class="text-sm font-medium text-[var(--fg-1)] truncate">Nothing playing</div>
         <div class="text-[11px] text-[var(--fg-2)] truncate">
-          Web Audio DSP ready · {playerStore.audioQualityLabel}
+          Ready · {playerStore.audioQualityLabel}
         </div>
       </div>
     {/if}

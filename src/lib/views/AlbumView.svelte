@@ -50,12 +50,12 @@
     <div class="h-12 rounded-xl bg-white/[0.03] animate-pulse"></div>
   </div>
 {:else if error || !detail}
-  <div class="glass-surface rounded-2xl p-8 text-center max-w-md">
+  <div class="glass-surface rounded-2xl p-8 text-center max-w-md mx-auto my-10">
     <div class="text-sm font-semibold text-[var(--fg-0)]">Could not load album</div>
     <p class="text-xs text-[var(--fg-2)] mt-1">{error ?? "Unknown error"}</p>
   </div>
 {:else}
-  <div class="space-y-6 pb-8">
+  <div class="max-w-6xl mx-auto space-y-6 pb-8">
     <section class="relative overflow-hidden rounded-3xl border border-[var(--border-subtle)] p-6 glass-surface flex flex-col sm:flex-row sm:items-end gap-6">
       {#if detail.coverUrl}
         <img

@@ -78,7 +78,7 @@
         id: "toggle-mica",
         label: appStore.settings.mica ? "Disable Windows 11 Mica" : "Enable Windows 11 Mica",
         hint: "Appearance",
-        icon: "sparkles",
+        icon: "sliders",
         run: () => void appStore.updateSettings({ mica: !appStore.settings.mica }),
       });
     }
@@ -88,7 +88,7 @@
         id: `theme-${t.id}`,
         label: `Theme: ${t.name}`,
         hint: t.tagline,
-        icon: "sparkles",
+        icon: "sliders",
         run: () => void appStore.updateSettings({ themeArchetype: t.id, accentHue: null }),
       });
     }

@@ -321,7 +321,7 @@ async fn resolve_via_ytdlp(
         }
     }
 
-    run_ytdlp(
+    match run_ytdlp(
         video_id,
         fmt,
         None,
@@ -329,6 +329,29 @@ async fn resolve_via_ytdlp(
         "https://www.youtube.com/watch?v=",
     )
     .await
+    {
+        Ok(info) => Ok(info),
+        Err(e) => {
+            let msg = e.to_string().to_ascii_lowercase();
+            if msg.contains("getaddrinfo")
+                || msg.contains("timed out")
+                || msg.contains("connection")
+                || msg.contains("transporterror")
+                || msg.contains("network/dns")
+            {
+                tokio::time::sleep(Duration::from_millis(1_200)).await;
+                return run_ytdlp(
+                    video_id,
+                    fmt,
+                    None,
+                    None,
+                    "https://www.youtube.com/watch?v=",
+                )
+                .await;
+            }
+            Err(e)
+        }
+    }
 }
 
 async fn run_ytdlp(
@@ -371,6 +394,13 @@ async fn run_ytdlp(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("getaddrinfo") || lower.contains("failed to resolve") {
+            return Err(AppError::Internal(
+                "Network/DNS lookup failed for YouTube — check your internet connection and retry"
+                    .into(),
+            ));
+        }
         let msg = stderr
             .lines()
             .last()

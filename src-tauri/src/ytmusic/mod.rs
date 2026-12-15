@@ -82,6 +82,14 @@ impl YtMusicService {
             .await
     }
 
+    pub async fn library_playlists(
+        &self,
+        db: &Database,
+    ) -> AppResult<Vec<crate::models::RemotePlaylistSummary>> {
+        let (cookies, account) = self.auth_context(db)?;
+        self.client.fetch_library_playlists(&cookies, &account).await
+    }
+
     pub async fn report_playback(
         &self,
         db: &Database,

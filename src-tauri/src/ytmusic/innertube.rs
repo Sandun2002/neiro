@@ -380,6 +380,45 @@ impl InnerTubeClient {
         })
     }
 
+    pub async fn fetch_library_playlists(
+        &self,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<Vec<RemotePlaylistSummary>> {
+        if !account.signed_in || !is_signed_in_cookies(cookies) {
+            return Ok(Vec::new());
+        }
+
+        let data = self
+            .post(
+                "browse",
+                json!({ "browseId": "FEmusic_liked_playlists" }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+
+        let mut playlists = Vec::new();
+        let mut two_row_items = Vec::new();
+        collect_objects(&data, "musicTwoRowItemRenderer", &mut two_row_items);
+        for item in two_row_items {
+            if let Some(ShelfItem::Playlist { playlist }) = parse_two_row_item(item) {
+                if playlist.id.is_empty()
+                    || playlist.id == "LM"
+                    || playlist.id == "VLLM"
+                    || playlist.id == "SE"
+                    || playlist.id == "VLSE"
+                {
+                    continue;
+                }
+                if !playlists.iter().any(|p: &RemotePlaylistSummary| p.id == playlist.id) {
+                    playlists.push(playlist);
+                }
+            }
+        }
+        Ok(playlists)
+    }
+
     pub async fn report_playback(
         &self,
         video_id: &str,
@@ -1124,6 +1163,37 @@ pub fn parse_home_shelves(data: &Value) -> Vec<HomeShelf> {
 
 pub fn parse_search_results(data: &Value) -> SearchResults {
     let mut results = SearchResults::default();
+
+    // Parse Top Result card ("musicCardShelfRenderer") first so the exact #1 match surfaces at index 0.
+    let mut cards = Vec::new();
+    collect_objects(data, "musicCardShelfRenderer", &mut cards);
+    for card in cards {
+        if let Some(item) = parse_search_card_item(card) {
+            match item {
+                ShelfItem::Track { track } => {
+                    if !results.tracks.iter().any(|t| t.id == track.id) {
+                        results.tracks.insert(0, track);
+                    }
+                }
+                ShelfItem::Album { album } => {
+                    if !results.albums.iter().any(|a| a.id == album.id) {
+                        results.albums.insert(0, album);
+                    }
+                }
+                ShelfItem::Artist { artist } => {
+                    if !results.artists.iter().any(|a| a.id == artist.id) {
+                        results.artists.insert(0, artist);
+                    }
+                }
+                ShelfItem::Playlist { playlist } => {
+                    if !results.playlists.iter().any(|p| p.id == playlist.id) {
+                        results.playlists.insert(0, playlist);
+                    }
+                }
+            }
+        }
+    }
+
     let mut shelves = Vec::new();
     collect_objects(data, "musicShelfRenderer", &mut shelves);
 
@@ -1163,6 +1233,91 @@ pub fn parse_search_results(data: &Value) -> SearchResults {
     }
 
     results
+}
+
+fn parse_search_card_item(card: &Value) -> Option<ShelfItem> {
+    let title = runs_text(&card["title"])?;
+    let cover_url = best_thumbnail(&card["thumbnail"], 544);
+    let subtitle_runs = card["subtitle"]["runs"].as_array().cloned().unwrap_or_default();
+    let subtitle_text = runs_text(&card["subtitle"]);
+
+    let title_nav = card["title"]["runs"]
+        .as_array()
+        .and_then(|runs| runs.iter().find(|r| r["navigationEndpoint"].is_object()))
+        .map(|r| &r["navigationEndpoint"]);
+
+    let nav = title_nav
+        .or_else(|| {
+            card["onTap"].is_object().then_some(&card["onTap"])
+        })
+        .unwrap_or(&card["navigationEndpoint"]);
+
+    if let Some(video_id) = nav["watchEndpoint"]["videoId"].as_str() {
+        let (artists, album, _) = extract_artists_from_runs(&subtitle_runs);
+        return Some(ShelfItem::Track {
+            track: Track {
+                id: video_id.to_string(),
+                provider: "ytmusic".to_string(),
+                provider_id: video_id.to_string(),
+                title,
+                artists,
+                album,
+                duration_ms: None,
+                cover_url: cover_url
+                    .or_else(|| Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"))),
+                is_local: false,
+                local_path: None,
+            },
+        });
+    }
+
+    let browse_id = nav["browseEndpoint"]["browseId"].as_str()?;
+    let page_type = nav["browseEndpoint"]["browseEndpointContextSupportedConfigs"]
+        ["browseEndpointContextMusicConfig"]["pageType"]
+        .as_str()
+        .unwrap_or("");
+
+    if page_type.contains("ARTIST") || browse_id.starts_with("UC") {
+        return Some(ShelfItem::Artist {
+            artist: ArtistSummary {
+                id: browse_id.to_string(),
+                name: title,
+                subscribers: subtitle_text,
+                cover_url,
+            },
+        });
+    }
+
+    if page_type.contains("PLAYLIST")
+        || browse_id.starts_with("VL")
+        || browse_id.starts_with("PL")
+        || browse_id.starts_with("RDCLAK")
+    {
+        return Some(ShelfItem::Playlist {
+            playlist: RemotePlaylistSummary {
+                id: browse_id.to_string(),
+                title,
+                author: subtitle_text,
+                track_count: None,
+                cover_url,
+            },
+        });
+    }
+
+    let (artists, _, year) = extract_artists_from_runs(&subtitle_runs);
+    Some(ShelfItem::Album {
+        album: AlbumSummary {
+            id: browse_id.to_string(),
+            title,
+            artists,
+            year,
+            cover_url,
+            kind: subtitle_runs
+                .first()
+                .and_then(|r| r["text"].as_str())
+                .map(|s| s.to_string()),
+        },
+    })
 }
 
 fn parse_album_detail(browse_id: &str, data: &Value) -> AlbumDetail {
@@ -1579,5 +1734,52 @@ mod tests {
         assert_eq!(tracks[0].id, "abc123def45");
         assert_eq!(next_tok.as_deref(), Some("tok_playlist_page3"));
         assert_eq!(extract_playlist_page1_token(&json!({})), None);
+    }
+
+    #[test]
+    fn parses_search_top_result_card() {
+        let search_payload = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCardShelfRenderer": {
+                                            "title": {
+                                                "runs": [{
+                                                    "text": "New Divide",
+                                                    "navigationEndpoint": {
+                                                        "watchEndpoint": { "videoId": "ysSxxIqKNN0" }
+                                                    }
+                                                }]
+                                            },
+                                            "subtitle": {
+                                                "runs": [
+                                                    { "text": "Song" },
+                                                    { "text": " • " },
+                                                    {
+                                                        "text": "Linkin Park",
+                                                        "navigationEndpoint": {
+                                                            "browseEndpoint": { "browseId": "UCZU9T1ceaOgwfLRq7OKFU4Q" }
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let res = parse_search_results(&search_payload);
+        assert_eq!(res.tracks.len(), 1);
+        assert_eq!(res.tracks[0].id, "ysSxxIqKNN0");
+        assert_eq!(res.tracks[0].title, "New Divide");
+        assert_eq!(res.tracks[0].artists[0].name, "Linkin Park");
     }
 }

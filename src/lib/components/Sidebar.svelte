@@ -2,8 +2,17 @@
   import { appStore } from "$lib/stores/app.svelte";
   import { downloadsStore } from "$lib/stores/downloads.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
+  import { viewCache } from "$lib/stores/viewCache.svelte";
   import type { NavRoute } from "$lib/types";
   import Icon, { type IconName } from "./Icon.svelte";
+
+  $effect(() => {
+    const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
+    if (appStore.ytmAccount.signedIn) {
+      void viewCache.loadYtmPlaylists(authKey);
+      void viewCache.loadYtmLiked(authKey);
+    }
+  });
 
   interface NavItem {
     label: string;
@@ -84,7 +93,7 @@
           Neiro
         </div>
         <div class="text-[11px] text-[var(--fg-2)] mt-1 truncate">
-          Spatial Audio Player
+          Music Player
         </div>
       </div>
     {/if}
@@ -111,18 +120,18 @@
         />
         {#if !appStore.sidebarCollapsed}
           <span class="truncate">{item.label}</span>
-          {#if item.label === "Liked Songs" && libraryStore.likedTracks.length > 0}
+          {#if item.label === "Liked Songs" && (viewCache.ytmLiked?.tracks.length || libraryStore.likedTracks.length) > 0}
             <span class="ml-auto font-mono-num text-[11px] text-[var(--fg-2)]">
-              {libraryStore.likedTracks.length}
+              {viewCache.ytmLiked?.tracks.length || libraryStore.likedTracks.length}
             </span>
           {:else if item.label === "Downloads" && (downloadsStore.activeItems.length > 0 || downloadsStore.completedItems.length > 0)}
             <span
-              class="ml-auto font-mono-num text-[11px] {downloadsStore.activeItems.length > 0
+              class="ml-auto inline-flex items-center gap-1 font-mono-num text-[11px] {downloadsStore.activeItems.length > 0
                 ? 'text-[var(--accent)]'
                 : 'text-[var(--fg-2)]'}"
             >
               {downloadsStore.activeItems.length > 0
-                ? `${downloadsStore.activeItems.length}↓`
+                ? downloadsStore.activeItems.length
                 : downloadsStore.completedItems.length}
             </span>
           {/if}
@@ -153,7 +162,7 @@
     </div>
 
     <div class="flex-1 overflow-y-auto scroll-quiet space-y-0.5 pr-0.5">
-      {#if libraryStore.playlists.length === 0}
+      {#if libraryStore.playlists.length === 0 && viewCache.ytmPlaylists.length === 0}
         {#if !appStore.sidebarCollapsed}
           <button
             type="button"
@@ -185,6 +194,31 @@
             {#if !appStore.sidebarCollapsed}
               <span class="truncate flex-1">{pl.name}</span>
               <span class="font-mono-num text-[11px] text-[var(--fg-2)]">{pl.trackCount}</span>
+            {/if}
+          </button>
+        {/each}
+
+        {#each viewCache.ytmPlaylists as ypl (ypl.id)}
+          {@const active = appStore.route.kind === "remotePlaylist" && appStore.route.id === ypl.id}
+          <button
+            type="button"
+            onclick={() => appStore.navigate({ kind: "remotePlaylist", id: ypl.id })}
+            class="w-full flex items-center gap-2.5 px-2 h-9 rounded-xl text-left text-[13px] transition {active
+              ? 'bg-white/[0.09] text-[var(--fg-0)]'
+              : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.045]'} {appStore.sidebarCollapsed
+              ? 'justify-center px-0'
+              : ''}"
+            title={ypl.title}
+          >
+            <div class="size-6 shrink-0 rounded-md overflow-hidden border border-white/10 bg-white/[0.05] grid place-items-center">
+              {#if ypl.coverUrl}
+                <img src={ypl.coverUrl} alt={ypl.title} class="size-full object-cover" />
+              {:else}
+                <Icon name="library" size={12} class="text-[var(--fg-2)]" />
+              {/if}
+            </div>
+            {#if !appStore.sidebarCollapsed}
+              <span class="truncate flex-1">{ypl.title}</span>
             {/if}
           </button>
         {/each}

@@ -50,7 +50,7 @@
       <div>
         <h2 class="font-display text-lg font-semibold text-[var(--fg-0)]">Create Playlist</h2>
         <p class="text-xs text-[var(--fg-2)] mt-1">
-          Stored instantaneously in Neiro's local SQLite WAL library.
+          Organize YouTube Music tracks and local songs together.
         </p>
       </div>
 

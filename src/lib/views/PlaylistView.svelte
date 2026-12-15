@@ -35,12 +35,12 @@
 {#if libraryStore.loadingPlaylist}
   <div class="py-12 text-xs text-[var(--fg-2)]">Loading playlist...</div>
 {:else if !detail}
-  <div class="glass-surface rounded-2xl p-8 text-center max-w-md">
+  <div class="glass-surface rounded-2xl p-8 text-center max-w-md mx-auto my-10">
     <div class="text-sm font-semibold text-[var(--fg-0)]">Playlist not found</div>
     <p class="text-xs text-[var(--fg-2)] mt-1">It may have been deleted.</p>
   </div>
 {:else}
-  <div class="space-y-6 pb-8">
+  <div class="max-w-6xl mx-auto space-y-6 pb-8">
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-end gap-5 pb-4 border-b border-[var(--border-subtle)]">
       <div
@@ -134,7 +134,7 @@
         <Icon name="music" size={26} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
         <div class="text-sm font-medium text-[var(--fg-0)]">This playlist is empty</div>
         <p class="text-xs text-[var(--fg-2)] mt-1">
-          Add tracks from YouTube Music search or local folders once Phase 2 & 3 connect.
+          Add tracks from YouTube Music search or your local library.
         </p>
       </div>
     {:else}
