@@ -1,6 +1,6 @@
 [package]
 name = "neiro"
-version = "0.3.0"
+version = "0.3.1"
 description = "Ultra-lightweight modern music player powered by Tauri v2, Rust, and Svelte 5"
 authors = ["Sandun Gunathilake"]
 license = "MIT"
