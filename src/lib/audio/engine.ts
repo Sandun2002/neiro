@@ -254,7 +254,7 @@ export class AudioEngine {
     return this.audio.src;
   }
 
-  async loadAndPlay(url: string): Promise<void> {
+  async loadAndPlay(url: string, startAtSecs = 0): Promise<void> {
     this.ensureGraph();
     if (this.ctx?.state === "suspended") {
       await this.ctx.resume();
@@ -262,6 +262,24 @@ export class AudioEngine {
     this.audio.pause();
     this.audio.src = url;
     this.audio.load();
+    if (startAtSecs > 0 && Number.isFinite(startAtSecs)) {
+      await new Promise<void>((resolve) => {
+        const onReady = () => {
+          this.audio.removeEventListener("loadedmetadata", onReady);
+          this.audio.removeEventListener("error", onReady);
+          if (this.audio.src === url) {
+            this.audio.currentTime = Math.max(0, startAtSecs);
+          }
+          resolve();
+        };
+        if (this.audio.readyState >= 1) {
+          onReady();
+        } else {
+          this.audio.addEventListener("loadedmetadata", onReady, { once: true });
+          this.audio.addEventListener("error", onReady, { once: true });
+        }
+      });
+    }
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
       this.gainNode.gain.cancelScheduledValues(now);

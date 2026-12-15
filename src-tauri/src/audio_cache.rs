@@ -6,7 +6,14 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::models::AudioCacheStats;
+use crate::models::{AppSettings, AudioCacheStats, YtmAccountStatus};
+
+pub fn expects_premium_stream(settings: &AppSettings, account: &YtmAccountStatus) -> bool {
+    settings.ytm_stream_with_account
+        && account.signed_in
+        && account.is_premium
+        && settings.ytm_audio_quality == "best_premium"
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +25,8 @@ pub struct CachedTrackMeta {
     pub codec: Option<String>,
     pub format_id: Option<String>,
     pub is_premium_stream: bool,
+    #[serde(default)]
+    pub resolved_for_premium: bool,
     #[serde(default)]
     pub quality: String,
     pub duration_ms: Option<i64>,
@@ -75,7 +84,9 @@ impl DiskAudioCache {
             }
             let raw = fs::read_to_string(&meta_path).ok()?;
             let mut meta: CachedTrackMeta = serde_json::from_str(&raw).ok()?;
-            if meta.quality != expected_quality || (expect_premium && !meta.is_premium_stream) {
+            if meta.quality != expected_quality
+                || (expect_premium && !meta.resolved_for_premium && !meta.is_premium_stream)
+            {
                 return None;
             }
             let file_len = fs::metadata(&audio_path).ok()?.len();
@@ -285,7 +296,14 @@ impl DiskAudioCache {
 mod tests {
     use super::*;
 
-    fn sample_meta(id: &str, size: u64, ts: i64, quality: &str, is_premium: bool) -> CachedTrackMeta {
+    fn sample_meta(
+        id: &str,
+        size: u64,
+        ts: i64,
+        quality: &str,
+        is_premium: bool,
+        resolved_for_premium: bool,
+    ) -> CachedTrackMeta {
         CachedTrackMeta {
             video_id: id.to_string(),
             mime: "audio/webm".to_string(),
@@ -294,6 +312,7 @@ mod tests {
             codec: Some("opus".to_string()),
             format_id: Some("251".to_string()),
             is_premium_stream: is_premium,
+            resolved_for_premium,
             quality: quality.to_string(),
             duration_ms: Some(180_000),
             last_accessed_ms: ts,
@@ -308,7 +327,7 @@ mod tests {
         let chunk = vec![42u8; 600 * 1024]; // 600 KiB
         cache
             .put_atomic(
-                sample_meta("trackA", chunk.len() as u64, 100, "best_premium", false),
+                sample_meta("trackA", chunk.len() as u64, 100, "best_premium", false, false),
                 &chunk,
                 1,
             )
@@ -317,7 +336,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         cache
             .put_atomic(
-                sample_meta("trackB", chunk.len() as u64, 200, "best_premium", false),
+                sample_meta("trackB", chunk.len() as u64, 200, "best_premium", false, false),
                 &chunk,
                 1,
             )
@@ -342,14 +361,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lookup_rejects_quality_and_premium_mismatch() {
+    async fn lookup_rejects_quality_and_premium_mismatch_but_hits_non256k_premium_tracks() {
         let dir = std::env::temp_dir().join(format!("neiro_cache_qual_{}", uuid::Uuid::new_v4()));
         let cache = DiskAudioCache::new(dir.clone());
 
         let chunk = vec![7u8; 128 * 1024];
+        // Cached while signed out at normal quality
         cache
             .put_atomic(
-                sample_meta("trackQ", chunk.len() as u64, 100, "normal", false),
+                sample_meta("trackQ", chunk.len() as u64, 100, "normal", false, false),
                 &chunk,
                 10,
             )
@@ -358,6 +378,32 @@ mod tests {
         assert!(cache.lookup("trackQ", "normal", false).await.is_some());
         assert!(cache.lookup("trackQ", "best_premium", false).await.is_none());
         assert!(cache.lookup("trackQ", "normal", true).await.is_none());
+
+        // Cached while signed out at best_premium -> must miss once signed into Premium
+        cache
+            .put_atomic(
+                sample_meta("trackSignedOut", chunk.len() as u64, 100, "best_premium", false, false),
+                &chunk,
+                10,
+            )
+            .await;
+        assert!(cache
+            .lookup("trackSignedOut", "best_premium", true)
+            .await
+            .is_none());
+
+        // Cached while signed into Premium for a track that only has non-256k streams -> must hit
+        cache
+            .put_atomic(
+                sample_meta("trackNon256k", chunk.len() as u64, 100, "best_premium", false, true),
+                &chunk,
+                10,
+            )
+            .await;
+        assert!(cache
+            .lookup("trackNon256k", "best_premium", true)
+            .await
+            .is_some());
 
         let _ = fs::remove_dir_all(dir);
     }

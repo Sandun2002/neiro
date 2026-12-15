@@ -307,7 +307,7 @@ class PlayerStore {
       .catch(() => {});
   }
 
-  async playTrack(track: Track, newQueue?: Track[]): Promise<void> {
+  async playTrack(track: Track, newQueue?: Track[], startAtSecs = 0): Promise<void> {
     this.flushWatchtimeOnLeave();
     if (this.currentTrack && this.currentTime >= 10) {
       const prev = this.currentTrack;
@@ -341,7 +341,7 @@ class PlayerStore {
 
     this.currentTrack = track;
     this.activeStream = null;
-    this.currentTime = 0;
+    this.currentTime = startAtSecs > 0 ? startAtSecs : 0;
     this.duration = (track.durationMs ?? 0) / 1000;
     this.currentTrackLufs = null;
     this.loudnessSamples = [];
@@ -373,7 +373,7 @@ class PlayerStore {
       const localUrl = isWin
         ? `http://neiro-media.localhost/local/${encoded}`
         : `neiro-media://localhost/local/${encoded}`;
-      await this.engine.loadAndPlay(localUrl);
+      await this.engine.loadAndPlay(localUrl, startAtSecs);
       if (seq === this.playSeq) {
         this.warmUpcomingTrack();
       }
@@ -388,7 +388,7 @@ class PlayerStore {
       if (meta.durationMs && this.duration <= 0) {
         this.duration = meta.durationMs / 1000;
       }
-      await this.engine.loadAndPlay(meta.streamUrl);
+      await this.engine.loadAndPlay(meta.streamUrl, startAtSecs);
       if (seq !== this.playSeq) return;
 
       if ((!newQueue || newQueue.length <= 1) && appStore.settings.autoplayRadio) {
@@ -443,15 +443,13 @@ class PlayerStore {
       const streamUrl = this.activeStream?.streamUrl;
       if (streamUrl) {
         try {
-          await this.engine.loadAndPlay(streamUrl);
-          if (savedTime > 0) this.engine.seek(savedTime);
+          await this.engine.loadAndPlay(streamUrl, savedTime);
           return;
         } catch {
           // Fall through to full re-resolve
         }
       }
-      await this.playTrack(track);
-      if (savedTime > 0) this.engine.seek(savedTime);
+      await this.playTrack(track, undefined, savedTime);
       return;
     }
 
@@ -461,15 +459,13 @@ class PlayerStore {
       const savedTime = this.currentTime;
       if (this.activeStream?.streamUrl) {
         try {
-          await this.engine.loadAndPlay(this.activeStream.streamUrl);
-          if (savedTime > 0) this.engine.seek(savedTime);
+          await this.engine.loadAndPlay(this.activeStream.streamUrl, savedTime);
           return;
         } catch {
           // Fall through to full re-resolve
         }
       }
-      await this.playTrack(track);
-      if (savedTime > 0) this.engine.seek(savedTime);
+      await this.playTrack(track, undefined, savedTime);
     }
   }
 

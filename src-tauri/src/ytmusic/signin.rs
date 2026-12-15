@@ -147,6 +147,9 @@ pub async fn capture_and_finish_signin(app: &AppHandle) -> AppResult<YtmAccountS
     let db = app.state::<Database>();
     let ytm = app.state::<YtMusicService>();
     let status = ytm.verify_and_save_cookies(&db, cookies).await?;
+    if let Some(buf) = app.try_state::<crate::media_protocol::AudioBufferCache>() {
+        buf.clear().await;
+    }
 
     let _ = app.emit("neiro:ytm-account", &status);
     let _ = win.close();

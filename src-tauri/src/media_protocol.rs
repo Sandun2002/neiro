@@ -10,7 +10,7 @@ use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, UriSchemeResponder};
 use tokio::sync::{Notify, RwLock};
 
-use crate::audio_cache::{CachedTrackMeta, DiskAudioCache};
+use crate::audio_cache::{expects_premium_stream, CachedTrackMeta, DiskAudioCache};
 use crate::db::Database;
 use crate::local;
 use crate::models::{AppSettings, StreamInfo};
@@ -328,10 +328,7 @@ async fn serve_remote_stream(
         }
     };
     let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = settings.ytm_stream_with_account
-        && account.signed_in
-        && account.is_premium
-        && settings.ytm_audio_quality == "best_premium";
+    let expect_premium = expects_premium_stream(&settings, &account);
 
     // 0. Instant Spotify-style bounded disk cache hit (0 network, < 1ms)
     if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
@@ -546,6 +543,7 @@ async fn serve_remote_stream(
                     mime,
                     full_bytes,
                     settings.ytm_audio_quality.clone(),
+                    expect_premium,
                     settings.audio_cache_max_mb,
                 );
             }
@@ -737,6 +735,8 @@ async fn fill_remaining_buffer(
         .try_state::<YtMusicService>()
         .ok_or_else(|| "ytmusic unavailable".to_string())?;
     let settings = db.get_settings().map_err(|e| e.to_string())?;
+    let account = db.get_ytm_account_status().unwrap_or_default();
+    let expect_premium = expects_premium_stream(&settings, &account);
     let mut info = ytm
         .resolve_stream(video_id, &settings, &db)
         .await
@@ -881,6 +881,7 @@ async fn fill_remaining_buffer(
                 mime,
                 full_bytes,
                 settings.ytm_audio_quality.clone(),
+                expect_premium,
                 settings.audio_cache_max_mb,
             );
             return Ok(());
@@ -1044,6 +1045,7 @@ fn commit_buffer_to_disk(
     mime: String,
     bytes: Vec<u8>,
     quality: String,
+    resolved_for_premium: bool,
     max_mb: u32,
 ) {
     if max_mb == 0 || bytes.is_empty() {
@@ -1061,6 +1063,7 @@ fn commit_buffer_to_disk(
             codec: info.codec,
             format_id: info.format_id,
             is_premium_stream: info.is_premium_stream,
+            resolved_for_premium,
             quality,
             duration_ms: info.duration_ms,
             last_accessed_ms: Utc::now().timestamp_millis(),
@@ -1077,10 +1080,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
         return;
     };
     let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = settings.ytm_stream_with_account
-        && account.signed_in
-        && account.is_premium
-        && settings.ytm_audio_quality == "best_premium";
+    let expect_premium = expects_premium_stream(&settings, &account);
     if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
         if disk_cache
             .lookup(video_id, &settings.ytm_audio_quality, expect_premium)
@@ -1163,6 +1163,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             content_type,
             bytes,
             settings.ytm_audio_quality.clone(),
+            expect_premium,
             settings.audio_cache_max_mb,
         );
     }

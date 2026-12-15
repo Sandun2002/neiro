@@ -315,10 +315,7 @@ pub async fn player_resolve_stream(
 
     let settings = db.get_settings()?;
     let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = settings.ytm_stream_with_account
-        && account.signed_in
-        && account.is_premium
-        && settings.ytm_audio_quality == "best_premium";
+    let expect_premium = crate::audio_cache::expects_premium_stream(&settings, &account);
 
     if let Some((_, cached)) = disk_cache
         .lookup(&video_id, &settings.ytm_audio_quality, expect_premium)
