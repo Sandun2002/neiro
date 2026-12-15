@@ -2,7 +2,9 @@
 name = "neiro"
 version = "0.1.7"
 description = "Ultra-lightweight modern music player powered by Tauri v2, Rust, and Svelte 5"
-authors = ["Neiro"]
+authors = ["Sandun Gunathilake"]
+license = "MIT"
+repository = "https://github.com/Sandun2002/neiro"
 edition = "2021"
 
 [lib]
