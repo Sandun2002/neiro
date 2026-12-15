@@ -25,6 +25,7 @@ import {
   type ScanSummary,
   type SearchResults,
   type StreamMeta,
+  type ToolDiagnostics,
   type Track,
   type WindowRuntimeState,
   type YtmAccountStatus,
@@ -194,6 +195,13 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
       return null as T;
     case "queue_save":
       return undefined as T;
+    case "app_check_tools":
+      return {
+        ytdlpAvailable: false,
+        ytdlpVersion: null,
+        ffmpegAvailable: false,
+        ffmpegVersion: null,
+      } as T;
     default:
       return undefined as T;
   }
@@ -201,6 +209,7 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
 
 export const api = {
   getAppInfo: () => call<AppInfo>("app_get_info"),
+  checkTools: () => call<ToolDiagnostics>("app_check_tools"),
   getSettings: () => call<AppSettings>("settings_get"),
   updateSettings: (patch: Partial<AppSettings> | Record<string, unknown>) =>
     call<AppSettings>("settings_update", { patch }),

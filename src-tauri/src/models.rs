@@ -484,3 +484,12 @@ pub struct QueueSnapshot {
     pub shuffle: bool,
     pub repeat: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDiagnostics {
+    pub ytdlp_available: bool,
+    pub ytdlp_version: Option<String>,
+    pub ffmpeg_available: bool,
+    pub ffmpeg_version: Option<String>,
+}

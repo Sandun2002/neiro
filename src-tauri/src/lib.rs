@@ -181,6 +181,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_get_info,
+            commands::app_check_tools,
             commands::settings_get,
             commands::settings_update,
             commands::window_set_mini_mode,

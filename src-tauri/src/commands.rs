@@ -13,8 +13,8 @@ use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
     HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
     PlaylistPage, PlaylistSummary, PresencePayload, QueueSnapshot, RemotePlaylistDetail,
-    RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta, Track, WindowRuntimeState,
-    YtmAccountStatus,
+    RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta, ToolDiagnostics, Track,
+    WindowRuntimeState, YtmAccountStatus,
 };
 use crate::presence::PresenceManager;
 use crate::window::{self, WindowManager};
@@ -622,4 +622,42 @@ pub fn queue_get(db: State<'_, Database>) -> AppResult<Option<QueueSnapshot>> {
 #[tauri::command]
 pub fn queue_save(db: State<'_, Database>, snapshot: QueueSnapshot) -> AppResult<()> {
     db.save_queue_state(&snapshot)
+}
+
+async fn probe_tool(binary: &str, arg: &str) -> (bool, Option<String>) {
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.arg(arg);
+
+    match tokio::time::timeout(std::time::Duration::from_secs(3), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let first_line = stdout
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_string);
+            (true, first_line)
+        }
+        _ => (false, None),
+    }
+}
+
+#[tauri::command]
+pub async fn app_check_tools() -> ToolDiagnostics {
+    let ((ytdlp_available, ytdlp_version), (ffmpeg_available, ffmpeg_version)) = tokio::join!(
+        probe_tool("yt-dlp", "--version"),
+        probe_tool("ffmpeg", "-version"),
+    );
+    ToolDiagnostics {
+        ytdlp_available,
+        ytdlp_version,
+        ffmpeg_available,
+        ffmpeg_version,
+    }
 }

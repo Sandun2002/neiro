@@ -315,6 +315,13 @@ export interface QueueSnapshot {
   repeat: "off" | "all" | "one" | string;
 }
 
+export interface ToolDiagnostics {
+  ytdlpAvailable: boolean;
+  ytdlpVersion: string | null;
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+}
+
 export type NavRoute =
   | { kind: "home" }
   | { kind: "search"; query?: string }

@@ -4,7 +4,12 @@
   import { appStore } from "$lib/stores/app.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import { THEME_ARCHETYPES } from "$lib/theme/archetypes";
-  import type { AudioCacheStats, PerformanceMode, YtmAudioQuality } from "$lib/types";
+  import type {
+    AudioCacheStats,
+    PerformanceMode,
+    ToolDiagnostics,
+    YtmAudioQuality,
+  } from "$lib/types";
 
   const s = $derived(appStore.settings);
   const info = $derived(appStore.appInfo);
@@ -15,10 +20,14 @@
   let authBusy = $state(false);
   let cacheStats = $state<AudioCacheStats>({ totalBytes: 0, trackCount: 0 });
   let clearingCache = $state(false);
+  let tools = $state<ToolDiagnostics | null>(null);
 
   $effect(() => {
     void api.getCacheStats().then((st) => {
       cacheStats = st;
+    });
+    void api.checkTools().then((diag) => {
+      tools = diag;
     });
   });
 
@@ -666,6 +675,40 @@
       <div>CPU Threads: <span class="text-[var(--fg-1)]">{info?.cpuThreads ?? "?"}</span></div>
       <div>Mica Support: <span class="text-[var(--fg-1)]">{info?.micaSupported ? "Yes (Win 11)" : "No"}</span></div>
       <div class="truncate" title={info?.dbPath}>SQLite: <span class="text-[var(--fg-1)]">{info?.dbPath ?? "loading"}</span></div>
+      <div class="flex items-center gap-2">
+        <span>yt-dlp:</span>
+        {#if tools === null}
+          <span class="text-[var(--fg-2)]">Checking...</span>
+        {:else if tools.ytdlpAvailable}
+          <span
+            class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 truncate"
+            title={tools.ytdlpVersion ?? "Installed"}
+          >
+            Installed {tools.ytdlpVersion ? `v${tools.ytdlpVersion}` : ""}
+          </span>
+        {:else}
+          <span class="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-300 border border-amber-400/25">
+            Missing on PATH
+          </span>
+        {/if}
+      </div>
+      <div class="flex items-center gap-2">
+        <span>ffmpeg:</span>
+        {#if tools === null}
+          <span class="text-[var(--fg-2)]">Checking...</span>
+        {:else if tools.ffmpegAvailable}
+          <span
+            class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 truncate"
+            title={tools.ffmpegVersion ?? "Installed"}
+          >
+            Installed {tools.ffmpegVersion ? `v${tools.ffmpegVersion.replace(/^ffmpeg version\s+/i, "").split(" ")[0]}` : ""}
+          </span>
+        {:else}
+          <span class="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-300 border border-amber-400/25">
+            Missing on PATH
+          </span>
+        {/if}
+      </div>
     </div>
   </section>
 </div>
