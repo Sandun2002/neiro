@@ -1,0 +1,120 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import CommandPalette from "$lib/components/CommandPalette.svelte";
+  import CreatePlaylistModal from "$lib/components/CreatePlaylistModal.svelte";
+  import MiniPlayer from "$lib/components/MiniPlayer.svelte";
+  import NowPlayingBar from "$lib/components/NowPlayingBar.svelte";
+  import RightDrawer from "$lib/components/RightDrawer.svelte";
+  import Sidebar from "$lib/components/Sidebar.svelte";
+  import Titlebar from "$lib/components/Titlebar.svelte";
+  import ToastHost from "$lib/components/ToastHost.svelte";
+  import { appStore } from "$lib/stores/app.svelte";
+  import { libraryStore } from "$lib/stores/library.svelte";
+  import { playerStore } from "$lib/stores/player.svelte";
+  import HomeView from "$lib/views/HomeView.svelte";
+  import LibraryView from "$lib/views/LibraryView.svelte";
+  import PlaylistView from "$lib/views/PlaylistView.svelte";
+  import SearchView from "$lib/views/SearchView.svelte";
+  import SettingsView from "$lib/views/SettingsView.svelte";
+
+  function dismissSplash() {
+    const splash = document.getElementById("splash");
+    if (!splash) return;
+    splash.classList.add("done");
+    setTimeout(() => splash.remove(), 420);
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  }
+
+  onMount(() => {
+    let unlisten: (() => void) | undefined;
+
+    void Promise.all([appStore.init(), libraryStore.refreshOverview()])
+      .then(([stopListener]) => {
+        unlisten = stopListener;
+        playerStore.syncWithSettings();
+      })
+      .finally(() => {
+        dismissSplash();
+      });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        appStore.commandPaletteOpen = !appStore.commandPaletteOpen;
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        void appStore.toggleMiniMode();
+        return;
+      }
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        appStore.goBack();
+        return;
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        appStore.goForward();
+        return;
+      }
+      if (e.code === "Space" && !isEditableTarget(e.target) && !appStore.commandPaletteOpen) {
+        if (playerStore.currentTrack) {
+          e.preventDefault();
+          void playerStore.togglePlay();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      unlisten?.();
+    };
+  });
+</script>
+
+{#if appStore.windowState.mini}
+  <MiniPlayer />
+{:else}
+  <div class="neiro-shell h-full w-full flex flex-col relative overflow-hidden">
+    <!-- Subtle top ambient wash -->
+    <div
+      class="pointer-events-none fixed inset-x-0 top-0 h-72 opacity-25 blur-3xl transition-opacity duration-500"
+      style="background: radial-gradient(ellipse at 30% 0%, var(--accent), transparent 60%), radial-gradient(ellipse at 78% 10%, var(--accent-2), transparent 55%);"
+    ></div>
+
+    <Titlebar />
+
+    <div class="flex-1 min-h-0 flex relative z-10">
+      <Sidebar />
+
+      <main class="flex-1 min-w-0 overflow-y-auto scroll-quiet px-6 sm:px-8 pt-6">
+        {#if appStore.route.kind === "home"}
+          <HomeView />
+        {:else if appStore.route.kind === "search"}
+          <SearchView />
+        {:else if appStore.route.kind === "library"}
+          <LibraryView />
+        {:else if appStore.route.kind === "playlist"}
+          <PlaylistView playlistId={appStore.route.id} />
+        {:else if appStore.route.kind === "settings"}
+          <SettingsView />
+        {/if}
+      </main>
+
+      <RightDrawer />
+    </div>
+
+    <NowPlayingBar />
+
+    <CommandPalette />
+    <CreatePlaylistModal />
+    <ToastHost />
+  </div>
+{/if}

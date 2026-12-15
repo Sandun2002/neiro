@@ -1,0 +1,185 @@
+@import "tailwindcss";
+@import "@fontsource-variable/figtree";
+@import "@fontsource-variable/space-grotesk";
+@import "@fontsource-variable/jetbrains-mono";
+
+:root {
+  --bg-0: #090b10;
+  --bg-1: #0f131b;
+  --bg-2: #161c28;
+  --bg-3: #222a3a;
+  --fg-0: #f1f5f9;
+  --fg-1: #a7b4c8;
+  --fg-2: #6b788e;
+  --accent: #5eead4;
+  --accent-2: #a78bfa;
+  --on-accent: #071013;
+  --glow: rgba(94, 234, 212, 0.22);
+  --surface-alpha: 0.78;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --radius-s: 10px;
+  --radius-m: 14px;
+  --radius-l: 20px;
+  --font-body: "Figtree Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Space Grotesk Variable", "Figtree Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--fg-0);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+button {
+  cursor: pointer;
+}
+
+img {
+  -webkit-user-drag: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shell background: solid when Mica is off, translucent when Windows 11 Mica is active */
+.neiro-shell {
+  background-color: var(--bg-0);
+  transition: background-color 220ms ease;
+}
+
+[data-mica="true"] .neiro-shell {
+  background-color: color-mix(in srgb, var(--bg-0) calc(var(--surface-alpha) * 100%), transparent);
+}
+
+.glass-surface {
+  background-color: color-mix(in srgb, var(--bg-1) 82%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
+[data-mica="true"] .glass-surface {
+  background-color: color-mix(in srgb, var(--bg-1) calc(var(--surface-alpha) * 72%), transparent);
+}
+
+.card-surface {
+  background-color: color-mix(in srgb, var(--bg-2) 72%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
+.card-surface:hover {
+  background-color: color-mix(in srgb, var(--bg-3) 76%, transparent);
+  border-color: var(--border-strong);
+}
+
+/* Custom slim scrollbars */
+.scroll-quiet {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+.scroll-quiet::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.scroll-quiet::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.scroll-quiet::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.scroll-quiet::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Ambient orb & motion throttling */
+@keyframes ambient-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, -12px, 0) scale(1.06);
+  }
+}
+
+.ambient-orb {
+  animation: ambient-float 18s ease-in-out infinite;
+  will-change: transform;
+}
+
+[data-paused-motion="true"] .ambient-orb,
+[data-reduce-motion="true"] .ambient-orb {
+  animation-play-state: paused !important;
+  animation: none !important;
+}
+
+[data-reduce-motion="true"] *,
+[data-reduce-motion="true"] *::before,
+[data-reduce-motion="true"] *::after {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+}
+
+/* Custom range inputs */
+input[type="range"].neiro-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].neiro-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type="range"].neiro-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 999px;
+  background: var(--fg-0);
+  box-shadow: 0 0 0 2px var(--bg-0), 0 2px 8px rgba(0, 0, 0, 0.5);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+input[type="range"].neiro-range:hover::-webkit-slider-thumb {
+  transform: scale(1.14);
+  background: var(--accent);
+}

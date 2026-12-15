@@ -1,0 +1,185 @@
+import { api, listenWindowState } from "$lib/ipc";
+import { applyThemeToDocument } from "$lib/theme/archetypes";
+import type {
+  AppInfo,
+  AppSettings,
+  NavRoute,
+  RightDrawerTab,
+  WindowRuntimeState,
+  YtmAccountStatus,
+} from "$lib/types";
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone: "info" | "success" | "warning";
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  volume: 0.85,
+  muted: false,
+  crossfadeMs: 0,
+  normalizeVolume: true,
+  autoplayRadio: true,
+  themeArchetype: "nocturne",
+  accentHue: null,
+  surfaceOpacity: 0.78,
+  mica: true,
+  reduceMotion: false,
+  performance: "balanced",
+  uiScale: 1.0,
+  closeToTray: false,
+  globalShortcuts: true,
+  discordRpc: false,
+  ytmStreamWithAccount: true,
+  ytmAudioQuality: "best_premium",
+  ytmSyncLikes: true,
+  ytmReportPlays: true,
+  prepareUpcoming: true,
+  effects: {
+    eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    preset: "flat",
+    bass: 0,
+    reverb: 0,
+    speed: 1,
+    pitch: 0,
+    spatial8d: 0,
+    enabled: true,
+  },
+  onboarded: true,
+};
+
+class AppStore {
+  ready = $state(false);
+  appInfo = $state<AppInfo | null>(null);
+  settings = $state<AppSettings>(DEFAULT_SETTINGS);
+  windowState = $state<WindowRuntimeState>({
+    focused: true,
+    visible: true,
+    mini: false,
+    maximized: false,
+  });
+  ytmAccount = $state<YtmAccountStatus>({
+    signedIn: false,
+    displayName: null,
+    handle: null,
+    email: null,
+    avatarUrl: null,
+    isPremium: false,
+    channelId: null,
+    dataSyncId: null,
+  });
+
+  route = $state<NavRoute>({ kind: "home" });
+  private navHistory = $state<NavRoute[]>([{ kind: "home" }]);
+  private navIndex = $state(0);
+
+  sidebarCollapsed = $state(false);
+  commandPaletteOpen = $state(false);
+  createPlaylistOpen = $state(false);
+  rightDrawer = $state<RightDrawerTab | null>(null);
+  toasts = $state<ToastItem[]>([]);
+
+  get canGoBack(): boolean {
+    return this.navIndex > 0;
+  }
+
+  get canGoForward(): boolean {
+    return this.navIndex < this.navHistory.length - 1;
+  }
+
+  async init(): Promise<() => void> {
+    const [info, settings, winState, ytm] = await Promise.all([
+      api.getAppInfo(),
+      api.getSettings(),
+      api.getWindowState(),
+      api.getYtmAccountStatus(),
+    ]);
+
+    this.appInfo = info;
+    this.settings = settings;
+    this.windowState = winState;
+    this.ytmAccount = ytm;
+    this.syncDocumentTheme();
+    this.ready = true;
+
+    return listenWindowState((next) => {
+      this.windowState = next;
+      this.syncDocumentTheme();
+    });
+  }
+
+  syncDocumentTheme(): void {
+    applyThemeToDocument(this.settings, {
+      micaSupported: this.appInfo?.micaSupported ?? false,
+      focused: this.windowState.focused,
+      visible: this.windowState.visible,
+    });
+  }
+
+  navigate(next: NavRoute): void {
+    const current = this.route;
+    if (JSON.stringify(current) === JSON.stringify(next)) return;
+    const truncated = this.navHistory.slice(0, this.navIndex + 1);
+    truncated.push(next);
+    this.navHistory = truncated;
+    this.navIndex = truncated.length - 1;
+    this.route = next;
+  }
+
+  goBack(): void {
+    if (!this.canGoBack) return;
+    this.navIndex -= 1;
+    this.route = this.navHistory[this.navIndex];
+  }
+
+  goForward(): void {
+    if (!this.canGoForward) return;
+    this.navIndex += 1;
+    this.route = this.navHistory[this.navIndex];
+  }
+
+  async updateSettings(patch: Partial<AppSettings> | Record<string, unknown>): Promise<void> {
+    const optimistic: AppSettings = {
+      ...this.settings,
+      ...(patch as Partial<AppSettings>),
+      effects:
+        "effects" in patch && patch.effects && typeof patch.effects === "object"
+          ? { ...this.settings.effects, ...(patch.effects as Partial<AppSettings["effects"]>) }
+          : this.settings.effects,
+    };
+    this.settings = optimistic;
+    this.syncDocumentTheme();
+    try {
+      const persisted = await api.updateSettings(patch);
+      this.settings = persisted;
+      this.syncDocumentTheme();
+    } catch (err) {
+      this.toast(`Could not save setting: ${String(err)}`, "warning");
+    }
+  }
+
+  async toggleMiniMode(enable?: boolean): Promise<void> {
+    const target = enable ?? !this.windowState.mini;
+    try {
+      this.windowState = await api.setMiniMode(target);
+      this.syncDocumentTheme();
+    } catch (err) {
+      this.toast(`Mini player error: ${String(err)}`, "warning");
+    }
+  }
+
+  toggleDrawer(tab: RightDrawerTab): void {
+    this.rightDrawer = this.rightDrawer === tab ? null : tab;
+  }
+
+  toast(message: string, tone: ToastItem["tone"] = "info"): void {
+    const id = crypto.randomUUID();
+    this.toasts = [...this.toasts, { id, message, tone }];
+    setTimeout(() => {
+      this.toasts = this.toasts.filter((t) => t.id !== id);
+    }, 3400);
+  }
+}
+
+export const appStore = new AppStore();

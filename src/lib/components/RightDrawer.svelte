@@ -1,0 +1,248 @@
+<script lang="ts">
+  import { EQ_FREQUENCIES, EQ_PRESETS } from "$lib/audio/engine";
+  import { appStore } from "$lib/stores/app.svelte";
+  import { playerStore } from "$lib/stores/player.svelte";
+  import { formatArtists, formatDurationMs } from "$lib/utils/format";
+  import Icon from "./Icon.svelte";
+
+  const fx = $derived(appStore.settings.effects);
+  const tab = $derived(appStore.rightDrawer);
+
+  function formatHz(hz: number): string {
+    return hz >= 1000 ? `${hz / 1000}k` : String(hz);
+  }
+
+  function applyPreset(key: string) {
+    const preset = EQ_PRESETS[key];
+    if (!preset) return;
+    void playerStore.updateEffects({
+      preset: key,
+      eq: [...preset.eq],
+      bass: preset.bass ?? fx.bass,
+      enabled: true,
+    });
+  }
+
+  function setBand(index: number, db: number) {
+    const nextEq = [...fx.eq];
+    nextEq[index] = db;
+    void playerStore.updateEffects({
+      preset: "custom",
+      eq: nextEq,
+    });
+  }
+</script>
+
+{#if tab}
+  <aside class="w-[330px] shrink-0 border-l border-[var(--border-subtle)] bg-black/25 backdrop-blur-xl flex flex-col min-h-0">
+    <!-- Drawer header tabs -->
+    <div class="h-12 px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-1">
+        {#each ["queue", "lyrics", "fx"] as const as item}
+          <button
+            type="button"
+            onclick={() => (appStore.rightDrawer = item)}
+            class="px-2.5 py-1 rounded-lg text-xs font-medium capitalize transition {tab === item
+              ? 'bg-white/[0.1] text-[var(--fg-0)]'
+              : 'text-[var(--fg-2)] hover:text-[var(--fg-0)]'}"
+          >
+            {item === "fx" ? "Audio FX" : item}
+          </button>
+        {/each}
+      </div>
+      <button
+        type="button"
+        onclick={() => (appStore.rightDrawer = null)}
+        class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:bg-white/[0.06] transition"
+        aria-label="Close drawer"
+      >
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+
+    <!-- Drawer body -->
+    <div class="flex-1 overflow-y-auto scroll-quiet p-4">
+      {#if tab === "queue"}
+        <div class="space-y-4">
+          {#if playerStore.currentTrack}
+            <div>
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)] mb-2">
+                Now Playing
+              </div>
+              <div class="card-surface rounded-xl p-2.5 flex items-center gap-3">
+                <div class="size-10 rounded-lg bg-[var(--glow)] grid place-items-center shrink-0">
+                  <Icon name="music" size={16} class="text-[var(--accent)]" />
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="text-sm font-medium text-[var(--fg-0)] truncate">
+                    {playerStore.currentTrack.title}
+                  </div>
+                  <div class="text-xs text-[var(--fg-2)] truncate">
+                    {formatArtists(playerStore.currentTrack.artists)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          {/if}
+
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+                Up Next ({Math.max(0, playerStore.queue.length - Math.max(0, playerStore.queueIndex + 1))})
+              </span>
+            </div>
+            {#if playerStore.queue.length === 0}
+              <div class="rounded-2xl border border-dashed border-[var(--border-subtle)] p-6 text-center">
+                <Icon name="queue" size={24} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
+                <div class="text-sm font-medium text-[var(--fg-1)]">Queue is empty</div>
+                <p class="text-xs text-[var(--fg-2)] mt-1">
+                  Tracks from YouTube Music, mixes, and your local folders will queue here in Phase 2.
+                </p>
+              </div>
+            {:else}
+              <div class="space-y-1">
+                {#each playerStore.queue as qTrack, idx}
+                  {#if idx > playerStore.queueIndex}
+                    <button
+                      type="button"
+                      onclick={() => void playerStore.playTrack(qTrack)}
+                      class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl hover:bg-white/[0.05] text-left transition"
+                    >
+                      <div class="min-w-0">
+                        <div class="text-xs font-medium text-[var(--fg-0)] truncate">{qTrack.title}</div>
+                        <div class="text-[11px] text-[var(--fg-2)] truncate">{formatArtists(qTrack.artists)}</div>
+                      </div>
+                      <span class="font-mono-num text-[11px] text-[var(--fg-2)] shrink-0">
+                        {formatDurationMs(qTrack.durationMs)}
+                      </span>
+                    </button>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+          </div>
+        </div>
+      {:else if tab === "lyrics"}
+        <div class="h-full flex flex-col items-center justify-center text-center px-3 py-8">
+          <div class="size-12 rounded-2xl bg-[var(--glow)] grid place-items-center text-[var(--accent)] mb-3">
+            <Icon name="lyrics" size={22} />
+          </div>
+          <div class="font-display font-semibold text-base text-[var(--fg-0)]">
+            Synced Lyrics Stage
+          </div>
+          <p class="text-xs text-[var(--fg-2)] mt-2 leading-relaxed">
+            Phase 3 connects LRCLIB & YouTube Music lyrics directly to SQLite cache with click-to-seek and smooth word-timing highlights.
+          </p>
+        </div>
+      {:else if tab === "fx"}
+        <div class="space-y-5">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm font-semibold text-[var(--fg-0)]">Web Audio DSP</div>
+              <div class="text-[11px] text-[var(--fg-2)]">10-band equalizer & spatial stage</div>
+            </div>
+            <button
+              type="button"
+              onclick={() => void playerStore.updateEffects({ enabled: !fx.enabled })}
+              class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition {fx.enabled
+                ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                : 'bg-white/[0.07] text-[var(--fg-2)]'}"
+            >
+              {fx.enabled ? "Active" : "Bypass"}
+            </button>
+          </div>
+
+          <!-- Presets -->
+          <div>
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)] mb-2">
+              Presets
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              {#each Object.entries(EQ_PRESETS) as [key, preset]}
+                <button
+                  type="button"
+                  onclick={() => applyPreset(key)}
+                  class="px-2.5 py-1 rounded-lg text-xs font-medium border transition {fx.preset === key
+                    ? 'bg-[var(--glow)] border-[var(--accent)]/50 text-[var(--accent)]'
+                    : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--fg-1)] hover:bg-white/[0.07]'}"
+                >
+                  {preset.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- 10-band EQ sliders -->
+          <div class="card-surface rounded-2xl p-3">
+            <div class="flex items-center justify-between mb-3">
+              <span class="text-xs font-medium text-[var(--fg-1)]">10-Band Equalizer</span>
+              <span class="font-mono-num text-[10px] text-[var(--fg-2)]">±12 dB</span>
+            </div>
+            <div class="grid grid-cols-10 gap-1.5 items-end h-36 pt-2">
+              {#each EQ_FREQUENCIES as hz, idx}
+                {@const val = fx.eq[idx] ?? 0}
+                <div class="flex flex-col items-center h-full justify-between">
+                  <span class="font-mono-num text-[9px] text-[var(--fg-2)]">
+                    {val > 0 ? `+${val}` : val}
+                  </span>
+                  <input
+                    type="range"
+                    min="-12"
+                    max="12"
+                    step="1"
+                    value={val}
+                    oninput={(e) => setBand(idx, Number((e.currentTarget as HTMLInputElement).value))}
+                    aria-label={`${formatHz(hz)} Hz`}
+                    class="neiro-range w-20 -rotate-90 origin-center my-auto"
+                  />
+                  <span class="font-mono-num text-[9px] text-[var(--fg-2)]">{formatHz(hz)}</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+
+          <!-- Bass & Speed -->
+          <div class="space-y-3 card-surface rounded-2xl p-3">
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">Sub Bass Boost</span>
+                <span class="font-mono-num text-[var(--fg-0)]">+{fx.bass.toFixed(0)} dB</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="10"
+                step="1"
+                value={fx.bass}
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    bass: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">Playback Speed</span>
+                <span class="font-mono-num text-[var(--fg-0)]">{fx.speed.toFixed(2)}×</span>
+              </div>
+              <input
+                type="range"
+                min="0.7"
+                max="1.4"
+                step="0.05"
+                value={fx.speed}
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    speed: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
+          </div>
+        </div>
+      {/if}
+    </div>
+  </aside>
+{/if}
