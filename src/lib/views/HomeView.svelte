@@ -14,6 +14,19 @@
   let loadingFeed = $state(true);
   let feedError = $state<string | null>(null);
   let lastAuthKey = $state<string | null>(null);
+  let signinBusy = $state(false);
+
+  async function openSignin() {
+    signinBusy = true;
+    try {
+      await api.openYtmSignin();
+      appStore.toast("Complete login in the YouTube Music window — Neiro will capture it automatically", "info");
+    } catch (err) {
+      appStore.toast(`Sign-in error: ${String(err)}`, "warning");
+    } finally {
+      signinBusy = false;
+    }
+  }
 
   async function loadHomeFeed() {
     loadingFeed = true;
@@ -119,13 +132,14 @@
         </p>
         <button
           type="button"
+          disabled={signinBusy}
           onclick={() =>
             appStore.ytmAccount.signedIn
               ? appStore.navigate({ kind: "settings", section: "ytm" })
-              : void api.openYtmSignin()}
-          class="w-full h-8 rounded-xl text-xs font-medium bg-white/[0.08] hover:bg-white/[0.14] border border-[var(--border-subtle)] text-[var(--fg-0)] transition"
+              : void openSignin()}
+          class="w-full h-8 rounded-xl text-xs font-medium bg-white/[0.08] hover:bg-white/[0.14] border border-[var(--border-subtle)] text-[var(--fg-0)] transition disabled:opacity-50"
         >
-          {appStore.ytmAccount.signedIn ? "Manage YTM Account" : "Sign in to YouTube Music"}
+          {appStore.ytmAccount.signedIn ? "Manage YTM Account" : signinBusy ? "Opening Sign-In..." : "Sign in to YouTube Music"}
         </button>
       </div>
     </div>

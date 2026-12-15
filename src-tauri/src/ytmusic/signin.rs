@@ -10,8 +10,6 @@ use crate::ytmusic::auth::is_signed_in_cookies;
 use crate::ytmusic::YtMusicService;
 
 pub const SIGNIN_WINDOW_LABEL: &str = "ytm-signin";
-const FIREFOX_UA: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0";
 
 fn signin_url() -> Url {
     let mut url = Url::parse("https://accounts.google.com/ServiceLogin").expect("valid base url");
@@ -26,13 +24,13 @@ fn signin_url() -> Url {
     url.query_pairs_mut()
         .append_pair("service", "youtube")
         .append_pair("uilel", "3")
-        .append_pair("passive", "true")
         .append_pair("continue", continue_url.as_str());
     url
 }
 
-pub fn open_signin_window(app: &AppHandle) -> AppResult<()> {
+pub async fn open_signin_window(app: AppHandle) -> AppResult<()> {
     if let Some(existing) = app.get_webview_window(SIGNIN_WINDOW_LABEL) {
+        let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
         return Ok(());
@@ -45,19 +43,27 @@ pub fn open_signin_window(app: &AppHandle) -> AppResult<()> {
         .join("ytm-auth-profile");
     std::fs::create_dir_all(&profile_dir)?;
 
-    let win = WebviewWindowBuilder::new(
-        app,
-        SIGNIN_WINDOW_LABEL,
-        WebviewUrl::External(signin_url()),
-    )
-    .title("Sign in to YouTube Music")
-    .inner_size(480.0, 720.0)
-    .min_inner_size(380.0, 560.0)
-    .center()
-    .user_agent(FIREFOX_UA)
-    .data_directory(profile_dir)
-    .build()
-    .map_err(|e| AppError::Window(format!("could not open sign-in window: {e}")))?;
+    let build_app = app.clone();
+    let win = tokio::task::spawn_blocking(move || {
+        WebviewWindowBuilder::new(
+            &build_app,
+            SIGNIN_WINDOW_LABEL,
+            WebviewUrl::External(signin_url()),
+        )
+        .title("Sign in to YouTube Music")
+        .inner_size(500.0, 740.0)
+        .min_inner_size(380.0, 560.0)
+        .center()
+        .decorations(true)
+        .resizable(true)
+        .visible(true)
+        .focused(true)
+        .data_directory(profile_dir)
+        .build()
+        .map_err(|e| AppError::Window(format!("could not open sign-in window: {e}")))
+    })
+    .await
+    .map_err(|e| AppError::Window(format!("sign-in window task failed: {e}")))??;
 
     let _ = win.show();
     let _ = win.set_focus();
@@ -77,7 +83,10 @@ pub fn open_signin_window(app: &AppHandle) -> AppResult<()> {
                 .unwrap_or_default();
 
             if current_host == "music.youtube.com" {
-                if let Ok(cookies) = collect_webview_cookies(&w) {
+                let win_clone = w.clone();
+                if let Ok(Ok(cookies)) =
+                    tokio::task::spawn_blocking(move || collect_webview_cookies(&win_clone)).await
+                {
                     if is_signed_in_cookies(&cookies) {
                         if capture_and_finish_signin(&app_handle).await.is_ok() {
                             break;
@@ -125,7 +134,10 @@ pub async fn capture_and_finish_signin(app: &AppHandle) -> AppResult<YtmAccountS
         .get_webview_window(SIGNIN_WINDOW_LABEL)
         .ok_or_else(|| AppError::NotFound("YouTube Music sign-in window is not open".into()))?;
 
-    let cookies = collect_webview_cookies(&win)?;
+    let win_clone = win.clone();
+    let cookies = tokio::task::spawn_blocking(move || collect_webview_cookies(&win_clone))
+        .await
+        .map_err(|e| AppError::Window(format!("cookie read task failed: {e}")))??;
     if !is_signed_in_cookies(&cookies) {
         return Err(AppError::InvalidInput(
             "Sign-in is not finished yet — complete login in the Google window first".into(),
@@ -139,4 +151,24 @@ pub async fn capture_and_finish_signin(app: &AppHandle) -> AppResult<YtmAccountS
     let _ = app.emit("neiro:ytm-account", &status);
     let _ = win.close();
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signin_url;
+
+    #[test]
+    fn signin_url_targets_interactive_youtube_service_login() {
+        let url = signin_url();
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("accounts.google.com"));
+        assert_eq!(url.path(), "/ServiceLogin");
+
+        let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params.get("service").map(String::as_str), Some("youtube"));
+        assert!(!params.contains_key("passive"));
+        assert!(params
+            .get("continue")
+            .is_some_and(|c| c.contains("music.youtube.com")));
+    }
 }

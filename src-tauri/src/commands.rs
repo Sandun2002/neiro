@@ -308,8 +308,8 @@ pub fn ytm_account_status(db: State<'_, Database>) -> AppResult<YtmAccountStatus
 }
 
 #[tauri::command]
-pub fn ytm_open_signin(app: AppHandle) -> AppResult<()> {
-    signin::open_signin_window(&app)
+pub async fn ytm_open_signin(app: AppHandle) -> AppResult<()> {
+    signin::open_signin_window(app).await
 }
 
 #[tauri::command]
