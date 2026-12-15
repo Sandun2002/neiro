@@ -6,22 +6,20 @@
   import Icon from "./Icon.svelte";
 
   const track = $derived(playerStore.currentTrack);
+  let isScrubbing = $state(false);
+  let scrubValue = $state(0);
+  const displayTime = $derived(isScrubbing ? scrubValue : playerStore.currentTime);
   const progress = $derived(
-    playerStore.duration > 0 ? Math.min(100, (playerStore.currentTime / playerStore.duration) * 100) : 0
+    playerStore.duration > 0 ? Math.min(100, (displayTime / playerStore.duration) * 100) : 0
   );
   const liked = $derived(libraryStore.isLiked(track?.id));
   const volumePercent = $derived(
     appStore.settings.muted ? 0 : Math.round(appStore.settings.volume * 100)
   );
 
-  function handleSeek(event: Event) {
-    const target = event.currentTarget as HTMLInputElement;
-    playerStore.seek(Number(target.value));
-  }
-
   function handleVolume(event: Event) {
     const target = event.currentTarget as HTMLInputElement;
-    void playerStore.setVolume(Number(target.value) / 100);
+    playerStore.setVolume(Number(target.value) / 100);
   }
 </script>
 
@@ -156,7 +154,7 @@
 
     <div class="w-full flex items-center gap-2.5">
       <span class="font-mono-num text-[11px] text-[var(--fg-2)] w-9 text-right">
-        {formatTime(playerStore.currentTime)}
+        {formatTime(displayTime)}
       </span>
       <div class="relative flex-1 flex items-center">
         <input
@@ -164,9 +162,27 @@
           min="0"
           max={Math.max(1, playerStore.duration)}
           step="0.25"
-          value={playerStore.currentTime}
+          value={displayTime}
           disabled={!track}
-          oninput={handleSeek}
+          onpointerdown={() => {
+            isScrubbing = true;
+            scrubValue = playerStore.currentTime;
+          }}
+          oninput={(e) => {
+            isScrubbing = true;
+            scrubValue = Number((e.currentTarget as HTMLInputElement).value);
+          }}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLInputElement).value);
+            isScrubbing = false;
+            playerStore.seek(v);
+          }}
+          onpointerup={() => {
+            if (isScrubbing) {
+              isScrubbing = false;
+              playerStore.seek(scrubValue);
+            }
+          }}
           aria-label="Seek"
           class="neiro-range w-full disabled:opacity-40"
           style={`background: linear-gradient(to right, var(--accent) ${progress}%, rgba(255,255,255,0.14) ${progress}%); height: 4px; border-radius: 999px;`}

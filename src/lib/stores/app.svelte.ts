@@ -47,6 +47,9 @@ class AppStore {
   rightDrawer = $state<RightDrawerTab | null>(null);
   toasts = $state<ToastItem[]>([]);
 
+  private settingsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingSettingsPatch: Record<string, unknown> = {};
+
   get canGoBack(): boolean {
     return this.navIndex > 0;
   }
@@ -134,8 +137,8 @@ class AppStore {
     this.route = this.navHistory[this.navIndex];
   }
 
-  async updateSettings(patch: Partial<AppSettings> | Record<string, unknown>): Promise<void> {
-    const optimistic: AppSettings = {
+  private applyOptimisticSettings(patch: Partial<AppSettings> | Record<string, unknown>): void {
+    this.settings = {
       ...this.settings,
       ...(patch as Partial<AppSettings>),
       effects:
@@ -143,12 +146,68 @@ class AppStore {
           ? { ...this.settings.effects, ...(patch.effects as Partial<AppSettings["effects"]>) }
           : this.settings.effects,
     };
-    this.settings = optimistic;
     this.syncDocumentTheme();
+  }
+
+  async updateSettings(patch: Partial<AppSettings> | Record<string, unknown>): Promise<void> {
+    this.applyOptimisticSettings(patch);
     try {
       const persisted = await api.updateSettings(patch);
-      this.settings = persisted;
-      this.syncDocumentTheme();
+      if (Object.keys(this.pendingSettingsPatch).length === 0 && this.settingsSaveTimer === null) {
+        this.settings = persisted;
+        this.syncDocumentTheme();
+      }
+    } catch (err) {
+      this.toast(`Could not save setting: ${String(err)}`, "warning");
+    }
+  }
+
+  updateSettingsDebounced(
+    patch: Partial<AppSettings> | Record<string, unknown>,
+    delayMs = 250
+  ): void {
+    this.applyOptimisticSettings(patch);
+    const nextPatch: Record<string, unknown> = {
+      ...this.pendingSettingsPatch,
+      ...(patch as Record<string, unknown>),
+    };
+    if (
+      "effects" in patch &&
+      patch.effects &&
+      typeof patch.effects === "object" &&
+      this.pendingSettingsPatch.effects &&
+      typeof this.pendingSettingsPatch.effects === "object"
+    ) {
+      nextPatch.effects = {
+        ...(this.pendingSettingsPatch.effects as Record<string, unknown>),
+        ...(patch.effects as Record<string, unknown>),
+      };
+    }
+    this.pendingSettingsPatch = nextPatch;
+
+    if (this.settingsSaveTimer !== null) {
+      clearTimeout(this.settingsSaveTimer);
+    }
+    this.settingsSaveTimer = setTimeout(() => {
+      this.settingsSaveTimer = null;
+      void this.flushPendingSettings();
+    }, delayMs);
+  }
+
+  async flushPendingSettings(): Promise<void> {
+    if (this.settingsSaveTimer !== null) {
+      clearTimeout(this.settingsSaveTimer);
+      this.settingsSaveTimer = null;
+    }
+    if (Object.keys(this.pendingSettingsPatch).length === 0) return;
+    const payload = this.pendingSettingsPatch;
+    this.pendingSettingsPatch = {};
+    try {
+      const persisted = await api.updateSettings(payload);
+      if (Object.keys(this.pendingSettingsPatch).length === 0 && this.settingsSaveTimer === null) {
+        this.settings = persisted;
+        this.syncDocumentTheme();
+      }
     } catch (err) {
       this.toast(`Could not save setting: ${String(err)}`, "warning");
     }

@@ -542,10 +542,10 @@ class PlayerStore {
     this.scheduleQueueSave();
   }
 
-  async setVolume(volume: number): Promise<void> {
+  setVolume(volume: number): void {
     const clamped = Math.min(1, Math.max(0, volume));
     this.engine.setVolume(clamped, false);
-    await appStore.updateSettings({ volume: clamped, muted: false });
+    appStore.updateSettingsDebounced({ volume: clamped, muted: false }, 200);
   }
 
   async toggleMute(): Promise<void> {
@@ -653,10 +653,10 @@ class PlayerStore {
       .catch(() => {});
   }
 
-  async updateEffects(patch: Partial<AudioEffects>): Promise<void> {
+  updateEffects(patch: Partial<AudioEffects>): void {
     const merged = { ...appStore.settings.effects, ...patch };
     this.engine.applyEffects(merged);
-    await appStore.updateSettings({ effects: merged });
+    appStore.updateSettingsDebounced({ effects: merged }, 250);
   }
 }
 

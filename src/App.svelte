@@ -113,6 +113,7 @@
 
     const onBeforeUnload = () => {
       playerStore.saveQueueNow();
+      void appStore.flushPendingSettings();
     };
 
     window.addEventListener("keydown", onKeyDown);
