@@ -42,6 +42,7 @@ class PlayerStore {
   private originalQueue: Track[] = [];
   private playSeq = 0;
   private autoRetryCount = 0;
+  private pauseRequestedDuringLoad = false;
   private trackCpn = "";
   private reportedStart = false;
   private reportedWatchtime = false;
@@ -316,6 +317,11 @@ class PlayerStore {
       void api.recordPlay(prev, ms, skipped).then(() => libraryStore.refreshOverview());
     }
 
+    this.engine.pause();
+    this.isPlaying = false;
+    this.pauseRequestedDuringLoad = false;
+    this.loadingTrackId = null;
+
     if (newQueue) {
       this.originalQueue = [...newQueue];
       if (this.shuffle && newQueue.length > 1) {
@@ -388,6 +394,13 @@ class PlayerStore {
       if (meta.durationMs && this.duration <= 0) {
         this.duration = meta.durationMs / 1000;
       }
+      if (this.pauseRequestedDuringLoad) {
+        this.pauseRequestedDuringLoad = false;
+        this.isPlaying = false;
+        this.syncMediaSessionPlayback();
+        this.syncPresence();
+        return;
+      }
       await this.engine.loadAndPlay(meta.streamUrl, startAtSecs);
       if (seq !== this.playSeq) return;
 
@@ -435,6 +448,10 @@ class PlayerStore {
     if (!track) return;
     if (this.isPlaying) {
       this.engine.pause();
+      return;
+    }
+    if (this.loadingTrackId && this.loadingTrackId === track.id) {
+      this.pauseRequestedDuringLoad = !this.pauseRequestedDuringLoad;
       return;
     }
 

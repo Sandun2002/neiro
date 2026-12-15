@@ -107,8 +107,16 @@
         onclick={() => void playerStore.togglePlay()}
         disabled={!track}
         class="size-9 grid place-items-center rounded-full bg-[var(--fg-0)] text-[var(--bg-0)] hover:scale-105 active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition shadow-lg"
-        title={playerStore.isPlaying ? "Pause (Space)" : "Play (Space)"}
-        aria-label={playerStore.isPlaying ? "Pause" : "Play"}
+        title={playerStore.loadingTrackId === track?.id
+          ? "Loading... (click to pause)"
+          : playerStore.isPlaying
+            ? "Pause (Space)"
+            : "Play (Space)"}
+        aria-label={playerStore.loadingTrackId === track?.id
+          ? "Loading, click to pause"
+          : playerStore.isPlaying
+            ? "Pause"
+            : "Play"}
       >
         {#if playerStore.loadingTrackId === track?.id}
           <span class="size-4 rounded-full border-2 border-[var(--bg-0)] border-t-transparent animate-spin"></span>

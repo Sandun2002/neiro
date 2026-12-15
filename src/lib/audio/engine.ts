@@ -54,6 +54,7 @@ export class AudioEngine {
   private lastEffects: AudioEffects | null = null;
   private dspEngaged = false;
   private normDb = 0;
+  private loadSeq = 0;
 
   onTimeUpdate?: (info: AudioTimeUpdate) => void;
   onEnded?: () => void;
@@ -255,11 +256,13 @@ export class AudioEngine {
   }
 
   async loadAndPlay(url: string, startAtSecs = 0): Promise<void> {
+    const seq = ++this.loadSeq;
+    this.audio.pause();
     this.ensureGraph();
     if (this.ctx?.state === "suspended") {
       await this.ctx.resume();
     }
-    this.audio.pause();
+    if (seq !== this.loadSeq) return;
     this.audio.src = url;
     this.audio.load();
     if (startAtSecs > 0 && Number.isFinite(startAtSecs)) {
@@ -267,7 +270,9 @@ export class AudioEngine {
         const onReady = () => {
           this.audio.removeEventListener("loadedmetadata", onReady);
           this.audio.removeEventListener("error", onReady);
-          if (this.audio.src === url) {
+          this.audio.removeEventListener("abort", onReady);
+          this.audio.removeEventListener("emptied", onReady);
+          if (seq === this.loadSeq && this.audio.src === url) {
             this.audio.currentTime = Math.max(0, startAtSecs);
           }
           resolve();
@@ -277,9 +282,12 @@ export class AudioEngine {
         } else {
           this.audio.addEventListener("loadedmetadata", onReady, { once: true });
           this.audio.addEventListener("error", onReady, { once: true });
+          this.audio.addEventListener("abort", onReady, { once: true });
+          this.audio.addEventListener("emptied", onReady, { once: true });
         }
       });
     }
+    if (seq !== this.loadSeq) return;
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
       this.gainNode.gain.cancelScheduledValues(now);
@@ -304,6 +312,7 @@ export class AudioEngine {
   }
 
   pause(): void {
+    this.loadSeq++;
     this.audio.pause();
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
