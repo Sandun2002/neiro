@@ -36,6 +36,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ytmSyncLikes: true,
   ytmReportPlays: true,
   prepareUpcoming: true,
+  audioCacheMaxMb: 2048,
   downloadDir: null,
   downloadFormat: "original",
   effects: {

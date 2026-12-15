@@ -94,6 +94,7 @@ export interface AppSettings {
   ytmSyncLikes: boolean;
   ytmReportPlays: boolean;
   prepareUpcoming: boolean;
+  audioCacheMaxMb: number;
   downloadDir: string | null;
   downloadFormat: "original" | "m4a" | "mp3" | string;
   effects: AudioEffects;
@@ -192,6 +193,17 @@ export interface RemotePlaylistDetail {
   description: string | null;
   coverUrl: string | null;
   tracks: Track[];
+  continuation: string | null;
+}
+
+export interface PlaylistPage {
+  tracks: Track[];
+  continuation: string | null;
+}
+
+export interface AudioCacheStats {
+  totalBytes: number;
+  trackCount: number;
 }
 
 export interface StreamMeta {

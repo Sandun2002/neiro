@@ -3,22 +3,35 @@
   import TrackRow from "$lib/components/TrackRow.svelte";
   import { api } from "$lib/ipc";
   import { playerStore } from "$lib/stores/player.svelte";
-  import type { RemotePlaylistDetail } from "$lib/types";
+  import { viewCache } from "$lib/stores/viewCache.svelte";
 
   let { browseId }: { browseId: string } = $props();
 
-  let detail = $state<RemotePlaylistDetail | null>(null);
-  let loading = $state(true);
+  let detail = $derived(viewCache.getPlaylist(browseId));
+  let loadingMore = $derived(viewCache.isPlaylistLoadingMore(browseId));
+  let loading = $state(false);
   let error = $state<string | null>(null);
 
-  $effect(() => {
-    const id = browseId;
+  function loadPlaylist(id: string, force = false) {
+    const cached = viewCache.getPlaylist(id);
+    if (cached && !force) {
+      loading = false;
+      error = null;
+      if (cached.continuation && !viewCache.isPlaylistLoadingMore(id)) {
+        void viewCache.loadRemainingPlaylistPages(id);
+      }
+      return;
+    }
+
     loading = true;
     error = null;
     void api
       .getRemotePlaylist(id)
       .then((res) => {
-        detail = res;
+        viewCache.setPlaylist(id, res);
+        if (res.continuation) {
+          void viewCache.loadRemainingPlaylistPages(id);
+        }
       })
       .catch((err) => {
         error = String(err);
@@ -26,6 +39,10 @@
       .finally(() => {
         loading = false;
       });
+  }
+
+  $effect(() => {
+    loadPlaylist(browseId);
   });
 
   function playAll(shuffle = false) {
@@ -71,8 +88,14 @@
           YouTube Music Playlist
         </div>
         <h1 class="font-display text-3xl font-bold text-[var(--fg-0)] truncate">{detail.title}</h1>
-        <div class="text-xs text-[var(--fg-1)]">
-          {detail.author ? `${detail.author} · ` : ""}{detail.tracks.length} tracks
+        <div class="text-xs text-[var(--fg-1)] flex items-center gap-2">
+          <span>{detail.author ? `${detail.author} · ` : ""}{detail.tracks.length} tracks</span>
+          {#if loadingMore}
+            <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--accent)]">
+              <span class="size-2.5 rounded-full border border-[var(--accent)] border-t-transparent animate-spin"></span>
+              <span>Loading remaining tracks…</span>
+            </span>
+          {/if}
         </div>
 
         <div class="flex items-center gap-2.5 pt-2">

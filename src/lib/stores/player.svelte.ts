@@ -8,6 +8,17 @@ import { libraryStore } from "./library.svelte";
 export type RepeatMode = "off" | "all" | "one";
 
 const TARGET_LUFS = -14.0;
+const CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+function generateCpn(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 16; i++) {
+    out += CPN_ALPHABET[bytes[i] % CPN_ALPHABET.length];
+  }
+  return out;
+}
 
 class PlayerStore {
   readonly engine = new AudioEngine();
@@ -30,6 +41,9 @@ class PlayerStore {
   private lastSampleAt = 0;
   private playSeq = 0;
   private autoRetryCount = 0;
+  private trackCpn = "";
+  private reportedStart = false;
+  private reportedWatchtime = false;
 
   constructor() {
     this.engine.onTimeUpdate = ({ currentTime, duration }) => {
@@ -37,6 +51,7 @@ class PlayerStore {
       if (duration > 0) this.duration = duration;
       this.syncMediaPositionState();
       this.sampleLoudnessTick();
+      this.reportYtmProgressTick();
     };
     this.engine.onStateChange = (playing) => {
       this.isPlaying = playing;
@@ -235,7 +250,55 @@ class PlayerStore {
     else if (cmd === "prev") void this.prev();
   }
 
+  private reportYtmProgressTick(): void {
+    const track = this.currentTrack;
+    if (
+      !track ||
+      track.isLocal ||
+      !track.providerId ||
+      !this.isPlaying ||
+      !appStore.settings.ytmReportPlays ||
+      !appStore.ytmAccount.signedIn ||
+      !this.trackCpn
+    ) {
+      return;
+    }
+
+    if (!this.reportedStart && this.currentTime >= 1.5) {
+      this.reportedStart = true;
+      void api.reportYtmPlayback(track.providerId, "start", 0, this.trackCpn).catch(() => {});
+    }
+
+    if (!this.reportedWatchtime && this.currentTime >= 30) {
+      this.reportedWatchtime = true;
+      void api
+        .reportYtmPlayback(track.providerId, "watchtime", this.currentTime, this.trackCpn)
+        .catch(() => {});
+    }
+  }
+
+  private flushWatchtimeOnLeave(): void {
+    const track = this.currentTrack;
+    if (
+      !track ||
+      track.isLocal ||
+      !track.providerId ||
+      this.reportedWatchtime ||
+      this.currentTime < 10 ||
+      !appStore.settings.ytmReportPlays ||
+      !appStore.ytmAccount.signedIn ||
+      !this.trackCpn
+    ) {
+      return;
+    }
+    this.reportedWatchtime = true;
+    void api
+      .reportYtmPlayback(track.providerId, "watchtime", this.currentTime, this.trackCpn)
+      .catch(() => {});
+  }
+
   async playTrack(track: Track, newQueue?: Track[]): Promise<void> {
+    this.flushWatchtimeOnLeave();
     if (this.currentTrack && this.currentTime >= 10) {
       const prev = this.currentTrack;
       const ms = Math.round(this.currentTime * 1000);
@@ -265,6 +328,9 @@ class PlayerStore {
     this.loudnessSavedForTrack = null;
     const seq = ++this.playSeq;
     this.autoRetryCount = 0;
+    this.trackCpn = generateCpn();
+    this.reportedStart = false;
+    this.reportedWatchtime = false;
     this.syncWithSettings();
     this.syncMediaSessionMetadata();
     this.syncPresence();

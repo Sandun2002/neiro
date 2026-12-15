@@ -5,15 +5,15 @@
   import { appStore } from "$lib/stores/app.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
+  import { viewCache } from "$lib/stores/viewCache.svelte";
   import type { HomeShelf } from "$lib/types";
   import { formatArtists, formatDurationMs, greetingForHour } from "$lib/utils/format";
 
   const greeting = greetingForHour();
 
-  let shelves = $state<HomeShelf[]>([]);
-  let loadingFeed = $state(true);
+  let shelves = $state<HomeShelf[]>(viewCache.homeShelves ?? []);
+  let loadingFeed = $state(viewCache.homeShelves === null);
   let feedError = $state<string | null>(null);
-  let lastAuthKey = $state<string | null>(null);
   let signinBusy = $state(false);
 
   async function openSignin() {
@@ -28,11 +28,14 @@
     }
   }
 
-  async function loadHomeFeed() {
+  async function loadHomeFeed(authKey?: string) {
     loadingFeed = true;
     feedError = null;
     try {
-      shelves = await api.getHome();
+      const next = await api.getHome();
+      shelves = next;
+      const key = authKey ?? `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
+      viewCache.setHome(key, next);
     } catch (err) {
       feedError = String(err);
     } finally {
@@ -42,10 +45,12 @@
 
   $effect(() => {
     const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
-    if (authKey !== lastAuthKey) {
-      lastAuthKey = authKey;
-      void loadHomeFeed();
+    if (viewCache.homeShelves !== null && viewCache.homeAuthKey === authKey) {
+      shelves = viewCache.homeShelves;
+      loadingFeed = false;
+      return;
     }
+    void loadHomeFeed(authKey);
   });
 </script>
 

@@ -4,7 +4,7 @@
   import { appStore } from "$lib/stores/app.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import { THEME_ARCHETYPES } from "$lib/theme/archetypes";
-  import type { PerformanceMode, YtmAudioQuality } from "$lib/types";
+  import type { AudioCacheStats, PerformanceMode, YtmAudioQuality } from "$lib/types";
 
   const s = $derived(appStore.settings);
   const info = $derived(appStore.appInfo);
@@ -13,6 +13,32 @@
   let showCookieImport = $state(false);
   let cookieInput = $state("");
   let authBusy = $state(false);
+  let cacheStats = $state<AudioCacheStats>({ totalBytes: 0, trackCount: 0 });
+  let clearingCache = $state(false);
+
+  $effect(() => {
+    void api.getCacheStats().then((st) => {
+      cacheStats = st;
+    });
+  });
+
+  function formatMb(bytes: number): string {
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  async function clearAudioCache() {
+    clearingCache = true;
+    try {
+      cacheStats = await api.clearAudioCache();
+      appStore.toast("Audio stream cache cleared", "success");
+    } catch (err) {
+      appStore.toast(`Failed to clear cache: ${String(err)}`, "warning");
+    } finally {
+      clearingCache = false;
+    }
+  }
 
   async function startSignin() {
     authBusy = true;
@@ -522,6 +548,45 @@
           class="accent-[var(--accent)] size-4"
         />
       </label>
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)]">
+      <div class="min-w-0 flex-1">
+        <div class="text-xs font-medium text-[var(--fg-0)]">Audio Stream Cache (Spotify-style LRU)</div>
+        <div class="font-mono-num text-[11px] text-[var(--fg-2)] mt-0.5">
+          {formatMb(cacheStats.totalBytes)} used · {cacheStats.trackCount} {cacheStats.trackCount === 1 ? "song" : "songs"} cached
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        {#each [
+          [0, "Off"],
+          [512, "512 MB"],
+          [1024, "1 GB"],
+          [2048, "2 GB"],
+          [4096, "4 GB"],
+        ] as const as [capMb, label]}
+          <button
+            type="button"
+            onclick={() =>
+              void appStore.updateSettings({ audioCacheMaxMb: capMb }).then(async () => {
+                cacheStats = await api.getCacheStats();
+              })}
+            class="h-7 px-2.5 rounded-lg text-[11px] font-medium border transition {s.audioCacheMaxMb === capMb
+              ? 'border-[var(--accent)] bg-[var(--glow)] text-[var(--fg-0)]'
+              : 'border-[var(--border-subtle)] bg-black/25 text-[var(--fg-2)] hover:text-[var(--fg-0)]'}"
+          >
+            {label}
+          </button>
+        {/each}
+        <button
+          type="button"
+          disabled={clearingCache || cacheStats.trackCount === 0}
+          onclick={() => void clearAudioCache()}
+          class="h-7 px-2.5 rounded-lg text-[11px] font-medium bg-white/[0.07] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-[var(--fg-0)] disabled:opacity-40 transition ml-1"
+        >
+          {clearingCache ? "Clearing..." : "Clear Cache"}
+        </button>
+      </div>
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)]">

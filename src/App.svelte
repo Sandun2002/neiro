@@ -13,6 +13,7 @@
   import { downloadsStore } from "$lib/stores/downloads.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
+  import { viewCache } from "$lib/stores/viewCache.svelte";
   import AlbumView from "$lib/views/AlbumView.svelte";
   import ArtistView from "$lib/views/ArtistView.svelte";
   import DownloadsView from "$lib/views/DownloadsView.svelte";
@@ -23,6 +24,18 @@
   import RemotePlaylistView from "$lib/views/RemotePlaylistView.svelte";
   import SearchView from "$lib/views/SearchView.svelte";
   import SettingsView from "$lib/views/SettingsView.svelte";
+
+  let mainEl = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    const r = appStore.route;
+    const el = mainEl;
+    if (!el) return;
+    const saved = viewCache.getScroll(r);
+    queueMicrotask(() => {
+      if (mainEl) mainEl.scrollTop = saved;
+    });
+  });
 
   function dismissSplash() {
     const splash = document.getElementById("splash");
@@ -123,7 +136,13 @@
     <div class="flex-1 min-h-0 flex relative z-10">
       <Sidebar />
 
-      <main class="flex-1 min-w-0 overflow-y-auto scroll-quiet px-6 sm:px-8 pt-6">
+      <main
+        bind:this={mainEl}
+        onscroll={() => {
+          if (mainEl) viewCache.saveScroll(appStore.route, mainEl.scrollTop);
+        }}
+        class="flex-1 min-w-0 overflow-y-auto scroll-quiet px-6 sm:px-8 pt-6"
+      >
         {#if appStore.route.kind === "home"}
           <HomeView />
         {:else if appStore.route.kind === "search"}

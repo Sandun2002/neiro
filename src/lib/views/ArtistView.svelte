@@ -4,22 +4,27 @@
   import TrackRow from "$lib/components/TrackRow.svelte";
   import { api } from "$lib/ipc";
   import { playerStore } from "$lib/stores/player.svelte";
-  import type { ArtistDetail } from "$lib/types";
+  import { viewCache } from "$lib/stores/viewCache.svelte";
 
   let { browseId }: { browseId: string } = $props();
 
-  let detail = $state<ArtistDetail | null>(null);
-  let loading = $state(true);
+  let detail = $derived(viewCache.getArtist(browseId));
+  let loading = $state(false);
   let error = $state<string | null>(null);
 
   $effect(() => {
     const id = browseId;
+    if (viewCache.getArtist(id)) {
+      loading = false;
+      error = null;
+      return;
+    }
     loading = true;
     error = null;
     void api
       .getArtist(id)
       .then((res) => {
-        detail = res;
+        viewCache.setArtist(id, res);
       })
       .catch((err) => {
         error = String(err);

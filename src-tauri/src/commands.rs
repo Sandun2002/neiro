@@ -2,16 +2,17 @@ use serde_json::{Map, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::audio_cache::DiskAudioCache;
 use crate::db::Database;
 use crate::downloads::{self, DownloadManager};
 use crate::error::{AppError, AppResult};
 use crate::local;
 use crate::lyrics;
 use crate::models::{
-    AlbumDetail, AppInfo, AppSettings, ArtistDetail, DownloadItem, HistoryEntry, HomeShelf,
-    LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
-    PlaylistSummary, PresencePayload, RemotePlaylistDetail, ScanSummary, SearchResults, StreamMeta,
-    Track, WindowRuntimeState, YtmAccountStatus,
+    AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
+    HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
+    PlaylistPage, PlaylistSummary, PresencePayload, RemotePlaylistDetail, ScanSummary,
+    SearchResults, StreamMeta, Track, WindowRuntimeState, YtmAccountStatus,
 };
 use crate::presence::PresenceManager;
 use crate::window::{self, WindowManager};
@@ -47,16 +48,22 @@ pub fn settings_get(db: State<'_, Database>) -> AppResult<AppSettings> {
 }
 
 #[tauri::command]
-pub fn settings_update(
+pub async fn settings_update(
     app: AppHandle,
     db: State<'_, Database>,
     patch: Map<String, Value>,
 ) -> AppResult<AppSettings> {
     let mica_changed = patch.get("mica").and_then(|v| v.as_bool());
+    let cache_cap_changed = patch.get("audioCacheMaxMb").is_some();
     let updated = db.update_settings(patch)?;
     if let Some(mica) = mica_changed {
         if let Some(win) = app.get_webview_window("main") {
             window::apply_mica(&win, mica);
+        }
+    }
+    if cache_cap_changed {
+        if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
+            disk_cache.enforce_cap(updated.audio_cache_max_mb).await;
         }
     }
     Ok(updated)
@@ -248,6 +255,17 @@ pub async fn provider_playlist(
 }
 
 #[tauri::command]
+pub async fn provider_playlist_continuation(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    continuation: String,
+    fallback_cover: Option<String>,
+) -> AppResult<PlaylistPage> {
+    ytm.playlist_continuation(&db, &continuation, fallback_cover.as_deref())
+        .await
+}
+
+#[tauri::command]
 pub async fn provider_radio(
     db: State<'_, Database>,
     ytm: State<'_, YtMusicService>,
@@ -260,6 +278,7 @@ pub async fn provider_radio(
 pub async fn player_resolve_stream(
     db: State<'_, Database>,
     ytm: State<'_, YtMusicService>,
+    disk_cache: State<'_, DiskAudioCache>,
     video_id: String,
 ) -> AppResult<StreamMeta> {
     if let Ok(Some(local_path)) = db.resolve_media_path(&video_id) {
@@ -277,6 +296,19 @@ pub async fn player_resolve_stream(
         }
     }
 
+    if let Some((_, cached)) = disk_cache.lookup(&video_id) {
+        return Ok(StreamMeta {
+            video_id: cached.video_id.clone(),
+            stream_url: crate::media_protocol::media_url("stream", &cached.video_id),
+            mime: cached.mime,
+            bitrate_kbps: cached.bitrate_kbps,
+            codec: cached.codec,
+            format_id: cached.format_id,
+            is_premium_stream: cached.is_premium_stream,
+            duration_ms: cached.duration_ms,
+        });
+    }
+
     let settings = db.get_settings()?;
     let info = ytm.resolve_stream(&video_id, &settings, &db).await?;
     Ok(StreamMeta {
@@ -292,14 +324,32 @@ pub async fn player_resolve_stream(
 }
 
 #[tauri::command]
-pub async fn player_warm_stream(
+pub async fn player_warm_stream(app: AppHandle, video_id: String) -> AppResult<()> {
+    crate::media_protocol::warm_first_chunk(&app, &video_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cache_get_stats(disk_cache: State<'_, DiskAudioCache>) -> AudioCacheStats {
+    disk_cache.stats()
+}
+
+#[tauri::command]
+pub async fn cache_clear(disk_cache: State<'_, DiskAudioCache>) -> AppResult<AudioCacheStats> {
+    disk_cache.clear().await
+}
+
+#[tauri::command]
+pub async fn ytm_report_playback(
     db: State<'_, Database>,
     ytm: State<'_, YtMusicService>,
     video_id: String,
+    event: String,
+    elapsed_secs: f64,
+    cpn: String,
 ) -> AppResult<()> {
-    let settings = db.get_settings()?;
-    let _ = ytm.resolve_stream(&video_id, &settings, &db).await?;
-    Ok(())
+    ytm.report_playback(&db, &video_id, &event, elapsed_secs, &cpn)
+        .await
 }
 
 #[tauri::command]

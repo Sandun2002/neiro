@@ -1,3 +1,4 @@
+mod audio_cache;
 mod commands;
 mod db;
 mod downloads;
@@ -57,6 +58,7 @@ pub fn run() {
             app.manage(WindowManager::default());
             app.manage(YtMusicService::new());
             app.manage(media_protocol::AudioBufferCache::default());
+            app.manage(audio_cache::DiskAudioCache::new(app_data.join("audio-cache")));
             app.manage(DownloadManager::default());
             app.manage(PresenceManager::default());
             app.manage(AppLifecycle::default());
@@ -202,9 +204,13 @@ pub fn run() {
             commands::provider_album,
             commands::provider_artist,
             commands::provider_playlist,
+            commands::provider_playlist_continuation,
             commands::provider_radio,
             commands::player_resolve_stream,
             commands::player_warm_stream,
+            commands::cache_get_stats,
+            commands::cache_clear,
+            commands::ytm_report_playback,
             commands::ytm_account_status,
             commands::ytm_open_signin,
             commands::ytm_finish_signin,

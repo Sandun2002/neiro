@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::Client;
@@ -13,6 +15,12 @@ use crate::ytmusic::auth::{is_signed_in_cookies, TempCookieFile};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static AUTH_YTDLP_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
+
+pub fn clear_auth_cooldown() {
+    AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+}
 
 #[derive(Default)]
 pub struct StreamCache {
@@ -264,29 +272,52 @@ async fn resolve_via_ytdlp(
     };
 
     let cookie_path = temp_cookies.as_ref().map(|c| c.path().to_path_buf());
+    let now_ms = Utc::now().timestamp_millis();
+    let in_cooldown = now_ms < AUTH_YTDLP_COOLDOWN_UNTIL_MS.load(Ordering::Relaxed);
 
-    if let Some(ref ck_path) = cookie_path {
-        if let Ok(info) = run_ytdlp(
-            video_id,
-            fmt,
-            Some(ck_path),
-            None,
-            "https://music.youtube.com/watch?v=",
-        )
-        .await
-        {
-            return Ok(info);
-        }
-        if let Ok(info) = run_ytdlp(
-            video_id,
-            fmt,
-            Some(ck_path),
-            Some("youtube:player_client=web_safari,web_music"),
-            "https://www.youtube.com/watch?v=",
-        )
-        .await
-        {
-            return Ok(info);
+    if !in_cooldown {
+        if let Some(ref ck_path) = cookie_path {
+            match run_ytdlp(
+                video_id,
+                fmt,
+                Some(ck_path),
+                None,
+                "https://music.youtube.com/watch?v=",
+            )
+            .await
+            {
+                Ok(info) => {
+                    AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+                    return Ok(info);
+                }
+                Err(e) => {
+                    let msg = e.to_string().to_ascii_lowercase();
+                    if msg.contains("reloaded") || msg.contains("not a bot") {
+                        AUTH_YTDLP_COOLDOWN_UNTIL_MS
+                            .store(Utc::now().timestamp_millis() + 300_000, Ordering::Relaxed);
+                        return run_ytdlp(
+                            video_id,
+                            fmt,
+                            None,
+                            None,
+                            "https://www.youtube.com/watch?v=",
+                        )
+                        .await;
+                    }
+                }
+            }
+            if let Ok(info) = run_ytdlp(
+                video_id,
+                fmt,
+                Some(ck_path),
+                Some("youtube:player_client=web_safari,web_music"),
+                "https://www.youtube.com/watch?v=",
+            )
+            .await
+            {
+                AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+                return Ok(info);
+            }
         }
     }
 
@@ -308,6 +339,7 @@ async fn run_ytdlp(
     url_prefix: &str,
 ) -> AppResult<StreamInfo> {
     let mut cmd = Command::new("yt-dlp");
+    cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -328,11 +360,14 @@ async fn run_ytdlp(
 
     cmd.arg(format!("{url_prefix}{video_id}"));
 
-    let output = cmd.output().await.map_err(|e| {
-        AppError::Internal(format!(
-            "failed to invoke yt-dlp (ensure yt-dlp is installed on PATH): {e}"
-        ))
-    })?;
+    let output = tokio::time::timeout(Duration::from_secs(18), cmd.output())
+        .await
+        .map_err(|_| AppError::Internal("yt-dlp timed out after 18s".into()))?
+        .map_err(|e| {
+            AppError::Internal(format!(
+                "failed to invoke yt-dlp (ensure yt-dlp is installed on PATH): {e}"
+            ))
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

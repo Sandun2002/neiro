@@ -4,23 +4,28 @@
   import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
-  import type { AlbumDetail } from "$lib/types";
+  import { viewCache } from "$lib/stores/viewCache.svelte";
   import { formatArtists } from "$lib/utils/format";
 
   let { browseId }: { browseId: string } = $props();
 
-  let detail = $state<AlbumDetail | null>(null);
-  let loading = $state(true);
+  let detail = $derived(viewCache.getAlbum(browseId));
+  let loading = $state(false);
   let error = $state<string | null>(null);
 
   $effect(() => {
     const id = browseId;
+    if (viewCache.getAlbum(id)) {
+      loading = false;
+      error = null;
+      return;
+    }
     loading = true;
     error = null;
     void api
       .getAlbum(id)
       .then((res) => {
-        detail = res;
+        viewCache.setAlbum(id, res);
       })
       .catch((err) => {
         error = String(err);

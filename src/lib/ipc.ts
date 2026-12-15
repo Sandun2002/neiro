@@ -6,6 +6,7 @@ import type {
   AppInfo,
   AppSettings,
   ArtistDetail,
+  AudioCacheStats,
   DownloadItem,
   HistoryEntry,
   HomeShelf,
@@ -14,6 +15,7 @@ import type {
   LoudnessRecord,
   LyricsResult,
   PlaylistDetail,
+  PlaylistPage,
   PlaylistSummary,
   PresencePayload,
   RemotePlaylistDetail,
@@ -56,6 +58,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   ytmSyncLikes: true,
   ytmReportPlays: true,
   prepareUpcoming: true,
+  audioCacheMaxMb: 2048,
   downloadDir: null,
   downloadFormat: "original",
   effects: {
@@ -87,7 +90,7 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
     case "app_get_info":
       return {
         name: "Neiro",
-        version: "0.1.5",
+        version: "0.1.6",
         platform: "browser-preview",
         micaSupported: false,
         cpuThreads: navigator.hardwareConcurrency || 8,
@@ -214,6 +217,11 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
         channelId: null,
         dataSyncId: null,
       } as T;
+    case "provider_playlist_continuation":
+      return { tracks: [], continuation: null } as T;
+    case "cache_get_stats":
+    case "cache_clear":
+      return { totalBytes: 0, trackCount: 0 } as T;
     default:
       return undefined as T;
   }
@@ -255,10 +263,23 @@ export const api = {
   getArtist: (browseId: string) => call<ArtistDetail>("provider_artist", { browseId }),
   getRemotePlaylist: (browseId: string) =>
     call<RemotePlaylistDetail>("provider_playlist", { browseId }),
+  getRemotePlaylistPage: (continuation: string, fallbackCover?: string | null) =>
+    call<PlaylistPage>("provider_playlist_continuation", {
+      continuation,
+      fallbackCover: fallbackCover ?? null,
+    }),
   getRadio: (videoId: string) => call<Track[]>("provider_radio", { videoId }),
 
   resolveStream: (videoId: string) => call<StreamMeta>("player_resolve_stream", { videoId }),
   warmStream: (videoId: string) => call<void>("player_warm_stream", { videoId }),
+  getCacheStats: () => call<AudioCacheStats>("cache_get_stats"),
+  clearAudioCache: () => call<AudioCacheStats>("cache_clear"),
+  reportYtmPlayback: (
+    videoId: string,
+    event: "start" | "watchtime",
+    elapsedSecs: number,
+    cpn: string
+  ) => call<void>("ytm_report_playback", { videoId, event, elapsedSecs, cpn }),
 
   getYtmAccountStatus: () => call<YtmAccountStatus>("ytm_account_status"),
   openYtmSignin: () => call<void>("ytm_open_signin"),

@@ -120,6 +120,10 @@ impl Default for AudioEffects {
     }
 }
 
+fn default_audio_cache_max_mb() -> u32 {
+    2048
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -143,6 +147,8 @@ pub struct AppSettings {
     pub ytm_sync_likes: bool,
     pub ytm_report_plays: bool,
     pub prepare_upcoming: bool,
+    #[serde(default = "default_audio_cache_max_mb")]
+    pub audio_cache_max_mb: u32,
     pub download_dir: Option<String>,
     pub download_format: String,
     pub effects: AudioEffects,
@@ -172,6 +178,7 @@ impl Default for AppSettings {
             ytm_sync_likes: true,
             ytm_report_plays: true,
             prepare_upcoming: true,
+            audio_cache_max_mb: default_audio_cache_max_mb(),
             download_dir: None,
             download_format: "original".to_string(),
             effects: AudioEffects::default(),
@@ -341,6 +348,21 @@ pub struct RemotePlaylistDetail {
     pub description: Option<String>,
     pub cover_url: Option<String>,
     pub tracks: Vec<Track>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistPage {
+    pub tracks: Vec<Track>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioCacheStats {
+    pub total_bytes: u64,
+    pub track_count: usize,
 }
 
 #[derive(Debug, Clone)]

@@ -6,8 +6,8 @@ pub mod stream;
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::models::{
-    AlbumDetail, AppSettings, ArtistDetail, HomeShelf, RemotePlaylistDetail, SearchResults,
-    StreamInfo, Track, YtmAccountStatus, YtmCookie,
+    AlbumDetail, AppSettings, ArtistDetail, HomeShelf, PlaylistPage, RemotePlaylistDetail,
+    SearchResults, StreamInfo, Track, YtmAccountStatus, YtmCookie,
 };
 use innertube::InnerTubeClient;
 use stream::StreamCache;
@@ -70,6 +70,32 @@ impl YtMusicService {
         self.client.fetch_playlist(browse_id, &cookies, &account).await
     }
 
+    pub async fn playlist_continuation(
+        &self,
+        db: &Database,
+        continuation: &str,
+        fallback_cover: Option<&str>,
+    ) -> AppResult<PlaylistPage> {
+        let (cookies, account) = self.auth_context(db)?;
+        self.client
+            .fetch_playlist_continuation(continuation, fallback_cover, &cookies, &account)
+            .await
+    }
+
+    pub async fn report_playback(
+        &self,
+        db: &Database,
+        video_id: &str,
+        event: &str,
+        elapsed_secs: f64,
+        cpn: &str,
+    ) -> AppResult<()> {
+        let (cookies, account) = self.auth_context(db)?;
+        self.client
+            .report_playback(video_id, event, elapsed_secs, cpn, &cookies, &account)
+            .await
+    }
+
     pub async fn radio(&self, db: &Database, video_id: &str) -> AppResult<Vec<Track>> {
         let (cookies, account) = self.auth_context(db)?;
         self.client.fetch_radio(video_id, &cookies, &account).await
@@ -99,6 +125,7 @@ impl YtMusicService {
         db.save_ytm_cookies(&cookies)?;
         db.save_ytm_account(&status)?;
         self.stream_cache.clear().await;
+        stream::clear_auth_cooldown();
         Ok(status)
     }
 

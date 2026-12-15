@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     AlbumDetail, AlbumRef, AlbumSummary, ArtistDetail, ArtistRef, ArtistSummary, HomeShelf,
-    RemotePlaylistDetail, RemotePlaylistSummary, SearchResults, ShelfItem, Track,
+    PlaylistPage, RemotePlaylistDetail, RemotePlaylistSummary, SearchResults, ShelfItem, Track,
     YtmAccountStatus, YtmCookie,
 };
 use crate::ytmusic::auth::{compute_sapisidhash, cookie_header, is_signed_in_cookies, ORIGIN};
@@ -354,38 +354,112 @@ impl InnerTubeClient {
             .await?;
 
         let mut detail = parse_playlist_detail(&normalized_id, &data);
-        let mut next_token = extract_playlist_page1_token(&data);
-        let mut seen_tokens = std::collections::HashSet::new();
-        let mut page_count = 0usize;
+        detail.continuation = extract_playlist_page1_token(&data);
+        Ok(detail)
+    }
 
-        while let Some(token) = next_token {
-            if page_count >= 50 || !seen_tokens.insert(token.clone()) {
-                break;
-            }
-            page_count += 1;
+    pub async fn fetch_playlist_continuation(
+        &self,
+        continuation: &str,
+        fallback_cover: Option<&str>,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<PlaylistPage> {
+        let page = self
+            .post(
+                "browse",
+                json!({ "continuation": continuation }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+        let (tracks, next) = parse_playlist_continuation_page(&page, fallback_cover);
+        Ok(PlaylistPage {
+            tracks,
+            continuation: next,
+        })
+    }
 
-            let Ok(page) = self
-                .post(
-                    "browse",
-                    json!({ "continuation": token }),
-                    cookies,
-                    Some(account),
-                )
-                .await
-            else {
-                break;
-            };
-
-            let (page_tracks, following_token) =
-                parse_playlist_continuation_page(&page, detail.cover_url.as_deref());
-            if page_tracks.is_empty() && following_token.is_none() {
-                break;
-            }
-            detail.tracks.extend(page_tracks);
-            next_token = following_token;
+    pub async fn report_playback(
+        &self,
+        video_id: &str,
+        event: &str,
+        elapsed_secs: f64,
+        cpn: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<()> {
+        if !account.signed_in || !is_signed_in_cookies(cookies) {
+            return Ok(());
         }
 
-        Ok(detail)
+        let player_data = self
+            .post(
+                "player",
+                json!({
+                    "videoId": video_id,
+                    "playbackContext": {
+                        "contentPlaybackContext": {
+                            "html5Preference": "HTML5_PREF_WANTS"
+                        }
+                    }
+                }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+
+        let key = if event == "watchtime" {
+            "videostatsWatchtimeUrl"
+        } else {
+            "videostatsPlaybackUrl"
+        };
+        let Some(base_url) = player_data["playbackTracking"][key]["baseUrl"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+        else {
+            return Ok(());
+        };
+
+        let Ok(mut parsed) = url::Url::parse(base_url) else {
+            return Ok(());
+        };
+
+        {
+            let mut qp = parsed.query_pairs_mut();
+            qp.append_pair("cpn", cpn)
+                .append_pair("ver", "2")
+                .append_pair("c", "WEB_REMIX")
+                .append_pair("cver", "1.20251201.03.00")
+                .append_pair("hl", "en")
+                .append_pair("gl", "US");
+            if event == "watchtime" {
+                let et = format!("{:.3}", elapsed_secs.max(1.0));
+                qp.append_pair("st", "0")
+                    .append_pair("et", &et)
+                    .append_pair("cmt", &et)
+                    .append_pair("state", "playing");
+            }
+        }
+
+        let mut req = self
+            .http
+            .get(parsed.as_str())
+            .header("Origin", ORIGIN)
+            .header("Referer", format!("{ORIGIN}/"))
+            .header("Cookie", cookie_header(cookies))
+            .header("X-Goog-AuthUser", "0");
+        if let Some(auth_header) = compute_sapisidhash(cookies, ORIGIN) {
+            req = req.header("Authorization", auth_header);
+        }
+        if let Some(ref page_id) = account.channel_id {
+            if is_valid_page_id(page_id) {
+                req = req.header("X-Goog-PageId", page_id);
+            }
+        }
+
+        let _ = req.send().await;
+        Ok(())
     }
 
     pub async fn fetch_radio(
@@ -1244,6 +1318,7 @@ fn parse_playlist_detail(browse_id: &str, data: &Value) -> RemotePlaylistDetail 
         description,
         cover_url,
         tracks,
+        continuation: None,
     }
 }
 

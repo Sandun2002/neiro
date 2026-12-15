@@ -4,30 +4,38 @@
   import TrackRow from "$lib/components/TrackRow.svelte";
   import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
-  import type { LibrarySearchResult, SearchResults } from "$lib/types";
+  import { viewCache, type SearchFilterTab } from "$lib/stores/viewCache.svelte";
 
-  type FilterTab = "all" | "songs" | "albums" | "artists" | "playlists" | "local";
+  type FilterTab = SearchFilterTab;
 
-  let query = $state(appStore.route.kind === "search" ? appStore.route.query ?? "" : "");
-  let activeTab = $state<FilterTab>("all");
+  let query = $state(
+    appStore.route.kind === "search" && appStore.route.query
+      ? appStore.route.query
+      : viewCache.searchQuery
+  );
+  let activeTab = $state<FilterTab>(viewCache.searchTab);
   let suggestions = $state<string[]>([]);
   let showSuggestions = $state(false);
-  let remoteResults = $state<SearchResults>({
-    tracks: [],
-    albums: [],
-    artists: [],
-    playlists: [],
-  });
-  let localResults = $state<LibrarySearchResult>({ tracks: [], playlists: [] });
+  let remoteResults = $derived(viewCache.searchRemoteResults);
+  let localResults = $derived(viewCache.searchLocalResults);
   let searching = $state(false);
   let searchError = $state<string | null>(null);
 
-  async function executeSearch(q: string, tab: FilterTab) {
+  async function executeSearch(q: string, tab: FilterTab, force = false) {
     const clean = q.trim();
+    viewCache.searchQuery = q;
+    viewCache.searchTab = tab;
+
     if (!clean) {
-      remoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
-      localResults = { tracks: [], playlists: [] };
+      viewCache.searchRemoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
+      viewCache.searchLocalResults = { tracks: [], playlists: [] };
+      viewCache.searchLastExecuted = "";
       searchError = null;
+      return;
+    }
+
+    const cacheKey = `${tab}:${clean}`;
+    if (!force && viewCache.searchLastExecuted === cacheKey) {
       return;
     }
 
@@ -35,16 +43,17 @@
     searchError = null;
     try {
       if (tab === "local") {
-        localResults = await api.searchLibrary(clean);
+        viewCache.searchLocalResults = await api.searchLibrary(clean);
       } else {
         const filterParam = tab === "all" ? undefined : tab;
         const [ytmRes, locRes] = await Promise.all([
           api.search(clean, filterParam),
           api.searchLibrary(clean),
         ]);
-        remoteResults = ytmRes;
-        localResults = locRes;
+        viewCache.searchRemoteResults = ytmRes;
+        viewCache.searchLocalResults = locRes;
       }
+      viewCache.searchLastExecuted = cacheKey;
     } catch (err) {
       searchError = String(err);
     } finally {
@@ -55,10 +64,18 @@
   $effect(() => {
     const q = query.trim();
     const tab = activeTab;
+    viewCache.searchQuery = query;
+    viewCache.searchTab = tab;
+
     if (!q) {
       suggestions = [];
-      remoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
-      localResults = { tracks: [], playlists: [] };
+      viewCache.searchRemoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
+      viewCache.searchLocalResults = { tracks: [], playlists: [] };
+      viewCache.searchLastExecuted = "";
+      return;
+    }
+
+    if (viewCache.searchLastExecuted === `${tab}:${q}`) {
       return;
     }
 
@@ -88,7 +105,7 @@
   function pickSuggestion(text: string) {
     query = text;
     showSuggestions = false;
-    void executeSearch(text, activeTab);
+    void executeSearch(text, activeTab, true);
   }
 </script>
 
@@ -108,7 +125,7 @@
         onkeydown={(e) => {
           if (e.key === "Enter") {
             showSuggestions = false;
-            void executeSearch(query, activeTab);
+            void executeSearch(query, activeTab, true);
           }
         }}
         placeholder="Search YouTube Music songs, albums, artists, or local library..."
