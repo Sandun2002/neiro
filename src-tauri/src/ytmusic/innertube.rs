@@ -1,3 +1,4 @@
+use std::error::Error as StdError;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -21,13 +22,30 @@ pub struct InnerTubeClient {
 }
 
 impl InnerTubeClient {
-    pub fn new() -> Self {
-        let http = Client::builder()
+    fn build_http_client(pooled: bool) -> Client {
+        let mut builder = Client::builder()
             .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| Client::new());
-        Self { http }
+            .tcp_keepalive(Duration::from_secs(15))
+            .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true);
+
+        if pooled {
+            builder = builder.pool_idle_timeout(Duration::from_secs(15));
+        } else {
+            builder = builder.pool_max_idle_per_host(0);
+        }
+
+        builder.build().unwrap_or_else(|_| Client::new())
+    }
+
+    pub fn new() -> Self {
+        Self {
+            http: Self::build_http_client(true),
+        }
     }
 
     fn base_context() -> Value {
@@ -53,51 +71,96 @@ impl InnerTubeClient {
         }
 
         let url = format!("{INNERTUBE_BASE}/{endpoint}?prettyPrint=false");
-        let mut req = self
-            .http
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Origin", ORIGIN)
-            .header("Referer", format!("{ORIGIN}/"))
-            .header("X-Origin", ORIGIN)
-            .header("X-YouTube-Client-Name", "67")
-            .header("X-YouTube-Client-Version", "1.20251201.03.00");
+        let signed_in = is_signed_in_cookies(cookies);
+        let cookies_hdr = if signed_in {
+            Some(cookie_header(cookies))
+        } else {
+            None
+        };
+        let auth_hdr = if signed_in {
+            compute_sapisidhash(cookies, ORIGIN)
+        } else {
+            None
+        };
+        let page_id = if signed_in {
+            account
+                .and_then(|acc| acc.channel_id.as_deref())
+                .filter(|id| is_valid_page_id(id))
+                .map(|id| id.to_string())
+        } else {
+            None
+        };
 
-        if is_signed_in_cookies(cookies) {
-            req = req
-                .header("Cookie", cookie_header(cookies))
-                .header("X-Goog-AuthUser", "0");
-            if let Some(auth_header) = compute_sapisidhash(cookies, ORIGIN) {
+        for attempt in 0..3 {
+            let fresh_client;
+            let client = if attempt == 0 {
+                &self.http
+            } else {
+                tokio::time::sleep(Duration::from_millis(250 * attempt as u64)).await;
+                fresh_client = Self::build_http_client(false);
+                &fresh_client
+            };
+
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Origin", ORIGIN)
+                .header("Referer", format!("{ORIGIN}/"))
+                .header("X-Origin", ORIGIN)
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", "1.20251201.03.00");
+
+            if let Some(ref c) = cookies_hdr {
+                req = req.header("Cookie", c).header("X-Goog-AuthUser", "0");
+            }
+            if let Some(ref auth_header) = auth_hdr {
                 req = req.header("Authorization", auth_header);
             }
-            if let Some(acc) = account {
-                if let Some(ref page_id) = acc.channel_id {
-                    if !page_id.is_empty() {
-                        req = req.header("X-Goog-PageId", page_id);
-                    }
-                }
+            if let Some(ref pid) = page_id {
+                req = req.header("X-Goog-PageId", pid);
             }
+
+            let resp = match req.json(&body).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    if attempt < 2 {
+                        continue;
+                    }
+                    return Err(AppError::Internal(format!(
+                        "InnerTube {endpoint} request failed: {}",
+                        format_reqwest_error(&e)
+                    )));
+                }
+            };
+
+            let status = resp.status();
+            let text = match resp.text().await {
+                Ok(t) => t,
+                Err(e) => {
+                    if attempt < 2 {
+                        continue;
+                    }
+                    return Err(AppError::Internal(format!(
+                        "InnerTube {endpoint} read failed: {}",
+                        format_reqwest_error(&e)
+                    )));
+                }
+            };
+
+            if matches!(status.as_u16(), 502..=504) && attempt < 2 {
+                continue;
+            }
+
+            if !status.is_success() {
+                return Err(AppError::Internal(format!(
+                    "InnerTube {endpoint} returned HTTP {status}"
+                )));
+            }
+
+            return serde_json::from_str::<Value>(&text).map_err(AppError::from);
         }
 
-        let resp = req
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| AppError::Internal(format!("InnerTube request failed: {e}")))?;
-
-        let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| AppError::Internal(format!("InnerTube read failed: {e}")))?;
-
-        if !status.is_success() {
-            return Err(AppError::Internal(format!(
-                "InnerTube {endpoint} returned HTTP {status}"
-            )));
-        }
-
-        serde_json::from_str::<Value>(&text).map_err(AppError::from)
+        unreachable!("retry loop always returns on final attempt")
     }
 
     pub async fn fetch_account_info(&self, cookies: &[YtmCookie]) -> AppResult<YtmAccountStatus> {
@@ -128,12 +191,20 @@ impl InnerTubeClient {
             ));
         }
 
-        let raw_lower = data.to_string().to_ascii_lowercase();
-        let is_premium = raw_lower.contains("music premium")
-            || raw_lower.contains("youtube premium")
-            || raw_lower.contains("paid_memberships")
-            || raw_lower.contains("manage membership")
-            || raw_lower.contains("premium benefits");
+        let mut is_premium = detect_premium_from_account_menu(&data);
+        if !is_premium {
+            if let Ok(memberships) = self
+                .post(
+                    "browse",
+                    json!({ "browseId": "FEmemberships_and_purchases" }),
+                    cookies,
+                    None,
+                )
+                .await
+            {
+                is_premium = detect_premium_from_memberships_browse(&memberships);
+            }
+        }
 
         Ok(YtmAccountStatus {
             signed_in: true,
@@ -370,6 +441,53 @@ impl InnerTubeClient {
 
         Ok(text.filter(|t| !t.trim().is_empty()))
     }
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut src = err.source();
+    while let Some(cause) = src {
+        parts.push(cause.to_string());
+        src = cause.source();
+    }
+    parts.join(": ")
+}
+
+fn is_valid_page_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn detect_premium_from_account_menu(data: &Value) -> bool {
+    let raw_lower = data.to_string().to_ascii_lowercase();
+    let has_upsell = raw_lower.contains("get music premium")
+        || raw_lower.contains("get youtube premium")
+        || raw_lower.contains("try music premium")
+        || raw_lower.contains("upgrade to premium");
+    let has_paid_memberships = raw_lower.contains("paid memberships")
+        || raw_lower.contains("paid_memberships")
+        || raw_lower.contains("fememberships_and_purchases");
+    let has_explicit_premium = raw_lower.contains("manage membership")
+        || raw_lower.contains("premium benefits")
+        || (!has_upsell
+            && (raw_lower.contains("music premium") || raw_lower.contains("youtube premium")));
+    (!has_upsell && has_paid_memberships) || has_explicit_premium
+}
+
+fn detect_premium_from_memberships_browse(data: &Value) -> bool {
+    let raw_lower = data.to_string().to_ascii_lowercase();
+    let has_active_signal = raw_lower.contains("manage membership")
+        || raw_lower.contains("next billing")
+        || raw_lower.contains("your membership")
+        || raw_lower.contains("premium individual")
+        || raw_lower.contains("premium family")
+        || raw_lower.contains("premium student")
+        || raw_lower.contains("premium benefits");
+    let has_upsell_only = raw_lower.contains("get music premium")
+        || raw_lower.contains("try it free")
+        || raw_lower.contains("start free trial");
+    let has_premium_name =
+        raw_lower.contains("music premium") || raw_lower.contains("youtube premium");
+    has_active_signal || (has_premium_name && !has_upsell_only)
 }
 
 fn size_suffix_regex() -> &'static Regex {
@@ -1150,5 +1268,66 @@ mod tests {
             }
             other => panic!("expected track, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn validates_numeric_page_id() {
+        assert!(is_valid_page_id("1234567890"));
+        assert!(!is_valid_page_id(""));
+        assert!(!is_valid_page_id("UC12345"));
+        assert!(!is_valid_page_id("abc"));
+    }
+
+    #[test]
+    fn detects_premium_from_account_menu_and_memberships_browse() {
+        let menu_paid_no_upsell = json!({
+            "actions": [{
+                "openPopupAction": {
+                    "popup": {
+                        "multiPageMenuRenderer": {
+                            "sections": [{
+                                "multiPageMenuSectionRenderer": {
+                                    "items": [{
+                                        "compactLinkRenderer": {
+                                            "title": { "runs": [{ "text": "Paid memberships" }] },
+                                            "navigationEndpoint": {
+                                                "browseEndpoint": {
+                                                    "browseId": "FEmemberships_and_purchases"
+                                                }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        });
+        assert!(detect_premium_from_account_menu(&menu_paid_no_upsell));
+
+        let menu_with_upsell = json!({
+            "items": [
+                { "text": "Paid memberships" },
+                { "text": "Get Music Premium" }
+            ]
+        });
+        assert!(!detect_premium_from_account_menu(&menu_with_upsell));
+
+        let browse_active = json!({
+            "contents": [{
+                "text": "YouTube Premium",
+                "button": { "text": "Manage membership" }
+            }]
+        });
+        assert!(detect_premium_from_memberships_browse(&browse_active));
+
+        let browse_upsell = json!({
+            "contents": [{
+                "text": "Get Music Premium",
+                "button": { "text": "Try it free" }
+            }]
+        });
+        assert!(!detect_premium_from_memberships_browse(&browse_upsell));
     }
 }

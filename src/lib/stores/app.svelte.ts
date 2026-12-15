@@ -110,8 +110,9 @@ class AppStore {
       this.syncDocumentTheme();
     });
     const unlistenYtm = await listenYtmAccount((account) => {
+      const wasSignedIn = this.ytmAccount.signedIn;
       this.ytmAccount = account;
-      if (account.signedIn) {
+      if (account.signedIn && !wasSignedIn) {
         this.toast(
           account.isPremium
             ? `Connected ${account.displayName ?? "YouTube Music"} (Premium)`
@@ -120,6 +121,17 @@ class AppStore {
         );
       }
     });
+
+    if (ytm.signedIn) {
+      void api
+        .refreshYtmAccount()
+        .then((fresh) => {
+          this.ytmAccount = fresh;
+        })
+        .catch(() => {
+          // Silent background refresh on startup; keep cached status if offline.
+        });
+    }
 
     return () => {
       unlistenWindow();

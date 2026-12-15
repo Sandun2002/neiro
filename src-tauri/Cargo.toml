@@ -1,6 +1,6 @@
 [package]
 name = "neiro"
-version = "0.1.0"
+version = "0.1.1"
 description = "Ultra-lightweight modern music player powered by Tauri v2, Rust, and Svelte 5"
 authors = ["Neiro"]
 edition = "2021"
@@ -21,7 +21,7 @@ thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "gzip", "brotli"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync"] }
 sha1 = "0.10"
 regex = "1"
