@@ -182,10 +182,10 @@
             playerStore.seek(v);
           }}
           onpointerup={() => {
-            if (isScrubbing) {
-              isScrubbing = false;
-              playerStore.seek(scrubValue);
-            }
+            isScrubbing = false;
+          }}
+          onpointercancel={() => {
+            isScrubbing = false;
           }}
           aria-label="Seek"
           class="neiro-range w-full disabled:opacity-40"

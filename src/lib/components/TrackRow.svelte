@@ -53,7 +53,12 @@
   const isDownloading = $derived(downloadsStore.activeIds.has(track.id));
 
   function handlePlayClick() {
-    if (isCurrent && (!queue || playerStore.isSameQueueContext(queue))) {
+    if (
+      isCurrent &&
+      (!queue ||
+        (playerStore.isSameQueueContext(queue) &&
+          (playerStore.shuffle || playerStore.queueIndex === index)))
+    ) {
       void playerStore.togglePlay();
     } else {
       void playerStore.playTrack(track, queue, 0, index, sourceKey);

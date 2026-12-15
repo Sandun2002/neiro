@@ -121,12 +121,17 @@
     };
   });
 
+  let lastAppliedRouteQuery: string | undefined =
+    appStore.route.kind === "search" ? appStore.route.query : undefined;
+
   $effect(() => {
-    if (appStore.route.kind === "search" && appStore.route.query && appStore.route.query !== query) {
-      query = appStore.route.query;
+    const rq = appStore.route.kind === "search" ? appStore.route.query : undefined;
+    if (rq && rq !== lastAppliedRouteQuery) {
+      lastAppliedRouteQuery = rq;
+      query = rq;
       showSuggestions = false;
       activeSuggestion = -1;
-      void executeSearch(appStore.route.query, activeTab, true);
+      void executeSearch(rq, activeTab, true);
     }
   });
 
