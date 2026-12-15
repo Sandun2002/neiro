@@ -14,12 +14,14 @@
     queue,
     showAlbum = true,
     sourceKey,
+    onRemove,
   }: {
     track: Track;
     index: number;
     queue?: Track[];
     showAlbum?: boolean;
     sourceKey?: string;
+    onRemove?: () => void;
   } = $props();
 
   let menuOpen = $state(false);
@@ -253,5 +255,20 @@
     <span class="font-mono-num text-xs text-[var(--fg-2)] w-11 text-right">
       {formatDurationMs(track.durationMs)}
     </span>
+
+    {#if onRemove}
+      <button
+        type="button"
+        onclick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+        class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-rose-400 hover:bg-white/[0.06] transition"
+        title="Remove from playlist"
+        aria-label="Remove track"
+      >
+        <Icon name="trash" size={14} />
+      </button>
+    {/if}
   </div>
 </div>

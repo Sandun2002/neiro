@@ -1,13 +1,13 @@
 <script lang="ts">
   import Icon from "$lib/components/Icon.svelte";
   import MediaCard from "$lib/components/MediaCard.svelte";
+  import TrackRow from "$lib/components/TrackRow.svelte";
   import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
-  import { playerStore } from "$lib/stores/player.svelte";
   import { viewCache } from "$lib/stores/viewCache.svelte";
   import type { HomeShelf } from "$lib/types";
-  import { formatArtists, formatDurationMs, greetingForHour } from "$lib/utils/format";
+  import { greetingForHour } from "$lib/utils/format";
 
   const greeting = greetingForHour();
 
@@ -261,20 +261,8 @@
         </button>
       </div>
       <div class="space-y-1">
-        {#each libraryStore.history.slice(0, 6) as entry (entry.id)}
-          <button
-            type="button"
-            onclick={() => void playerStore.playTrack(entry.track)}
-            class="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.05] text-left transition"
-          >
-            <div class="min-w-0">
-              <div class="text-sm font-medium text-[var(--fg-0)] truncate">{entry.track.title}</div>
-              <div class="text-xs text-[var(--fg-2)] truncate">{formatArtists(entry.track.artists)}</div>
-            </div>
-            <span class="font-mono-num text-xs text-[var(--fg-2)] shrink-0">
-              {formatDurationMs(entry.track.durationMs)}
-            </span>
-          </button>
+        {#each libraryStore.history.slice(0, 6) as entry, idx (entry.id)}
+          <TrackRow track={entry.track} index={idx} />
         {/each}
       </div>
     </section>

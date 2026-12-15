@@ -1,8 +1,8 @@
 <script lang="ts">
   import Icon from "$lib/components/Icon.svelte";
+  import TrackRow from "$lib/components/TrackRow.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
-  import { formatArtists, formatDurationMs } from "$lib/utils/format";
 
   let { playlistId }: { playlistId: string } = $props();
 
@@ -93,6 +93,16 @@
 
           <button
             type="button"
+            disabled={detail.tracks.length === 0}
+            onclick={() => void playerStore.playContext(detail.tracks, true)}
+            class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-[var(--fg-0)] disabled:opacity-40 transition"
+          >
+            <Icon name="shuffle" size={13} />
+            <span>Shuffle</span>
+          </button>
+
+          <button
+            type="button"
             onclick={startRename}
             class="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.11] border border-[var(--border-subtle)] text-[var(--fg-0)] transition"
           >
@@ -140,33 +150,12 @@
     {:else}
       <div class="space-y-1">
         {#each detail.tracks as trk, idx (`${trk.id}-${idx}`)}
-          <div class="flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.05] transition group">
-            <button
-              type="button"
-              onclick={() => void playerStore.playTrack(trk, detail.tracks)}
-              class="flex items-center gap-3 min-w-0 flex-1 text-left"
-            >
-              <span class="font-mono-num text-xs text-[var(--fg-2)] w-6">{idx + 1}</span>
-              <div class="min-w-0">
-                <div class="text-sm font-medium text-[var(--fg-0)] truncate">{trk.title}</div>
-                <div class="text-xs text-[var(--fg-2)] truncate">{formatArtists(trk.artists)}</div>
-              </div>
-            </button>
-            <div class="flex items-center gap-3 shrink-0">
-              <span class="font-mono-num text-xs text-[var(--fg-2)]">
-                {formatDurationMs(trk.durationMs)}
-              </span>
-              <button
-                type="button"
-                onclick={() => void libraryStore.removeFromPlaylist(detail.id, idx)}
-                class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:text-rose-400 opacity-0 group-hover:opacity-100 transition"
-                title="Remove from playlist"
-                aria-label="Remove track"
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
-          </div>
+          <TrackRow
+            track={trk}
+            index={idx}
+            queue={detail.tracks}
+            onRemove={() => void libraryStore.removeFromPlaylist(detail.id, idx)}
+          />
         {/each}
       </div>
     {/if}
