@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -8,7 +9,8 @@ use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AppSettings, HistoryEntry, LibrarySearchResult, PlaylistDetail, PlaylistSummary, Track,
+    AlbumRef, AppSettings, ArtistRef, HistoryEntry, LibrarySearchResult, LocalFolder,
+    LocalTrackRecord, LyricLine, LyricsResult, PlaylistDetail, PlaylistSummary, Track,
     WindowBounds, YtmAccountStatus, YtmCookie,
 };
 
@@ -786,18 +788,19 @@ impl Database {
         })? {
             if let Ok((id, path, title, artist, album, duration_ms, cover)) = row {
                 if !tracks.iter().any(|t| t.id == id) {
+                    let cover_url = cover.map(|_| format!("neiro-media://cover/{id}"));
                     tracks.push(Track {
                         id: id.clone(),
                         provider: "local".to_string(),
                         provider_id: id,
                         title,
-                        artists: vec![crate::models::ArtistRef {
+                        artists: vec![ArtistRef {
                             id: None,
                             name: artist,
                         }],
-                        album: album.map(|name| crate::models::AlbumRef { id: None, name }),
+                        album: album.map(|name| AlbumRef { id: None, name }),
                         duration_ms,
-                        cover_url: cover,
+                        cover_url,
                         is_local: true,
                         local_path: Some(path),
                     });
@@ -924,6 +927,281 @@ impl Database {
         conn.execute("DELETE FROM ytm_account WHERE id = 1", [])?;
         conn.execute("DELETE FROM ytm_cookies WHERE id = 1", [])?;
         Ok(YtmAccountStatus::default())
+    }
+
+    pub fn get_lyrics_cache(&self, track_id: &str) -> AppResult<Option<LyricsResult>> {
+        let conn = self.lock()?;
+        let row = conn
+            .query_row(
+                "SELECT track_id, source, kind, synced_json, plain, fetched_at, offset_ms
+                 FROM lyrics_cache WHERE track_id = ?",
+                params![track_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        Ok(row.map(
+            |(track_id, source, kind, synced_json, plain, fetched_at, offset_ms)| {
+                let lines = synced_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Vec<LyricLine>>(s).ok())
+                    .unwrap_or_default();
+                LyricsResult {
+                    track_id,
+                    source,
+                    kind,
+                    lines,
+                    plain,
+                    offset_ms,
+                    fetched_at,
+                }
+            },
+        ))
+    }
+
+    pub fn save_lyrics_cache(&self, lyrics: &LyricsResult) -> AppResult<()> {
+        let conn = self.lock()?;
+        let synced_json = if lyrics.lines.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&lyrics.lines)?)
+        };
+        conn.execute(
+            "INSERT INTO lyrics_cache (track_id, source, kind, synced_json, plain, word_level, fetched_at, offset_ms)
+             VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+             ON CONFLICT(track_id) DO UPDATE SET
+                source = excluded.source,
+                kind = excluded.kind,
+                synced_json = excluded.synced_json,
+                plain = excluded.plain,
+                fetched_at = excluded.fetched_at",
+            params![
+                lyrics.track_id,
+                lyrics.source.as_deref(),
+                lyrics.kind,
+                synced_json.as_deref(),
+                lyrics.plain.as_deref(),
+                lyrics.fetched_at,
+                lyrics.offset_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_lyrics_offset(&self, track_id: &str, offset_ms: i64) -> AppResult<i64> {
+        let clamped = offset_ms.clamp(-30_000, 30_000);
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE lyrics_cache SET offset_ms = ? WHERE track_id = ?",
+            params![clamped, track_id],
+        )?;
+        if changed == 0 {
+            conn.execute(
+                "INSERT INTO lyrics_cache (track_id, source, kind, synced_json, plain, word_level, fetched_at, offset_ms)
+                 VALUES (?, NULL, 'none', NULL, NULL, 0, 0, ?)",
+                params![track_id, clamped],
+            )?;
+        }
+        Ok(clamped)
+    }
+
+    pub fn list_local_folders(&self) -> AppResult<Vec<LocalFolder>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT f.path, f.added_at, COUNT(t.id) AS track_count
+             FROM local_folders f
+             LEFT JOIN local_tracks t ON t.folder = f.path
+             GROUP BY f.path
+             ORDER BY f.added_at DESC",
+        )?;
+        let list = stmt
+            .query_map([], |row| {
+                Ok(LocalFolder {
+                    path: row.get(0)?,
+                    added_at: row.get(1)?,
+                    track_count: row.get(2)?,
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(list)
+    }
+
+    pub fn add_local_folder(&self, path: &str) -> AppResult<LocalFolder> {
+        let clean = path.trim();
+        if clean.is_empty() {
+            return Err(AppError::InvalidInput("folder path cannot be empty".into()));
+        }
+        let now = Utc::now().timestamp_millis();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO local_folders (path, added_at) VALUES (?, ?)
+             ON CONFLICT(path) DO NOTHING",
+            params![clean, now],
+        )?;
+        conn.query_row(
+            "SELECT f.path, f.added_at, COUNT(t.id)
+             FROM local_folders f
+             LEFT JOIN local_tracks t ON t.folder = f.path
+             WHERE f.path = ?
+             GROUP BY f.path",
+            params![clean],
+            |row| {
+                Ok(LocalFolder {
+                    path: row.get(0)?,
+                    added_at: row.get(1)?,
+                    track_count: row.get(2)?,
+                })
+            },
+        )
+        .map_err(AppError::from)
+    }
+
+    pub fn remove_local_folder(&self, path: &str) -> AppResult<usize> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let removed_tracks = tx.execute("DELETE FROM local_tracks WHERE folder = ?", params![path])?;
+        tx.execute("DELETE FROM local_folders WHERE path = ?", params![path])?;
+        tx.commit()?;
+        Ok(removed_tracks)
+    }
+
+    pub fn list_local_tracks(&self) -> AppResult<Vec<Track>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, path, title, artist, album, duration_ms, cover
+             FROM local_tracks
+             ORDER BY lower(artist) ASC, lower(COALESCE(album, '')) ASC, lower(title) ASC",
+        )?;
+        let tracks = stmt
+            .query_map([], |r| {
+                let id: String = r.get(0)?;
+                let path: String = r.get(1)?;
+                let title: String = r.get(2)?;
+                let artist: String = r.get(3)?;
+                let album: Option<String> = r.get(4)?;
+                let duration_ms: Option<i64> = r.get(5)?;
+                let cover: Option<String> = r.get(6)?;
+                let cover_url = cover.map(|_| format!("neiro-media://cover/{id}"));
+                Ok(Track {
+                    id: id.clone(),
+                    provider: "local".to_string(),
+                    provider_id: id,
+                    title,
+                    artists: vec![ArtistRef {
+                        id: None,
+                        name: artist,
+                    }],
+                    album: album.map(|name| AlbumRef { id: None, name }),
+                    duration_ms,
+                    cover_url,
+                    is_local: true,
+                    local_path: Some(path),
+                })
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(tracks)
+    }
+
+    pub fn local_track_fingerprints(
+        &self,
+        folder: &str,
+    ) -> AppResult<HashMap<String, (String, i64, i64)>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT path, id, size, mtime FROM local_tracks WHERE folder = ?",
+        )?;
+        let mut map = HashMap::new();
+        for row in stmt.query_map(params![folder], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })? {
+            if let Ok((path, id, size, mtime)) = row {
+                map.insert(path, (id, size, mtime));
+            }
+        }
+        Ok(map)
+    }
+
+    pub fn upsert_local_track(&self, rec: &LocalTrackRecord) -> AppResult<()> {
+        let conn = self.lock()?;
+        let now = Utc::now().timestamp_millis();
+        conn.execute(
+            "INSERT INTO local_tracks (id, path, folder, title, artist, album, duration_ms, cover, format, size, mtime, added_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(path) DO UPDATE SET
+                folder = excluded.folder,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                duration_ms = excluded.duration_ms,
+                cover = excluded.cover,
+                format = excluded.format,
+                size = excluded.size,
+                mtime = excluded.mtime",
+            params![
+                rec.id,
+                rec.path,
+                rec.folder,
+                rec.title,
+                rec.artist,
+                rec.album.as_deref(),
+                rec.duration_ms,
+                rec.cover.as_deref(),
+                rec.format,
+                rec.size,
+                rec.mtime,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_local_tracks_by_paths(&self, paths: &[String]) -> AppResult<usize> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+        for p in paths {
+            count += tx.execute("DELETE FROM local_tracks WHERE path = ?", params![p])?;
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn count_local_tracks(&self) -> AppResult<usize> {
+        let conn = self.lock()?;
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM local_tracks", [], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
+    pub fn resolve_cover_filename(&self, id: &str) -> AppResult<Option<String>> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT cover FROM local_tracks WHERE id = ?",
+            params![id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map(|opt| opt.flatten())
+        .map_err(AppError::from)
     }
 }
 
@@ -1063,5 +1341,61 @@ mod tests {
         let cleared = db.clear_ytm_account().unwrap();
         assert!(!cleared.signed_in);
         assert!(db.get_ytm_cookies().unwrap().is_empty());
+    }
+
+    #[test]
+    fn lyrics_cache_preserves_offset_and_local_folder_crud() {
+        let db = Database::open_in_memory().expect("open db");
+
+        let lyrics = LyricsResult {
+            track_id: "trk-lrc-1".into(),
+            source: Some("LRCLIB".into()),
+            kind: "synced".into(),
+            lines: vec![LyricLine {
+                time_ms: 12_340,
+                text: "Midnight signal".into(),
+            }],
+            plain: Some("Midnight signal".into()),
+            offset_ms: 0,
+            fetched_at: 1000,
+        };
+        db.save_lyrics_cache(&lyrics).unwrap();
+        assert_eq!(db.set_lyrics_offset("trk-lrc-1", 400).unwrap(), 400);
+
+        // Re-saving fetched lyrics preserves the user's timing offset
+        db.save_lyrics_cache(&LyricsResult {
+            fetched_at: 2000,
+            ..lyrics
+        })
+        .unwrap();
+        let cached = db.get_lyrics_cache("trk-lrc-1").unwrap().unwrap();
+        assert_eq!(cached.offset_ms, 400);
+        assert_eq!(cached.lines.len(), 1);
+
+        let folder = db.add_local_folder(r"C:\Music\Synth").unwrap();
+        assert_eq!(folder.track_count, 0);
+        db.upsert_local_track(&LocalTrackRecord {
+            id: "local-1".into(),
+            path: r"C:\Music\Synth\track.flac".into(),
+            folder: r"C:\Music\Synth".into(),
+            title: "Neon".into(),
+            artist: "Kairo".into(),
+            album: Some("Night".into()),
+            duration_ms: Some(180_000),
+            cover: Some("local-1.jpg".into()),
+            format: "flac".into(),
+            size: 1024,
+            mtime: 100,
+        })
+        .unwrap();
+
+        let tracks = db.list_local_tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].cover_url.as_deref(), Some("neiro-media://cover/local-1"));
+        assert_eq!(db.resolve_cover_filename("local-1").unwrap().as_deref(), Some("local-1.jpg"));
+
+        let removed = db.remove_local_folder(r"C:\Music\Synth").unwrap();
+        assert_eq!(removed, 1);
+        assert!(db.list_local_tracks().unwrap().is_empty());
     }
 }

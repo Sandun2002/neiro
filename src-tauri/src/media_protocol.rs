@@ -8,6 +8,7 @@ use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, UriSchemeResponder};
 
 use crate::db::Database;
+use crate::local;
 use crate::models::StreamInfo;
 use crate::ytmusic::YtMusicService;
 
@@ -70,6 +71,53 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
     if host == "stream" {
         let video_id = parsed.path().trim_start_matches('/').to_string();
         return serve_remote_stream(app, &video_id, range_header.as_deref()).await;
+    }
+
+    if host == "cover" {
+        let id = parsed.path().trim_start_matches('/');
+        if id.is_empty() {
+            return json_response(StatusCode::BAD_REQUEST, r#"{"error":"missing track id"}"#);
+        }
+        let Some(db) = app.try_state::<Database>() else {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":"db unavailable"}"#,
+            );
+        };
+        let Ok(app_data) = app.path().app_data_dir() else {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"error":"app_data_dir unavailable"}"#,
+            );
+        };
+        let filename = match db.resolve_cover_filename(id) {
+            Ok(Some(f)) => f,
+            Ok(None) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"cover not found"}"#),
+            Err(e) => {
+                return json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!(r#"{{"error":"{}"}}"#, e),
+                )
+            }
+        };
+        let cover_path = local::covers_dir(&app_data).join(filename);
+        let Ok(bytes) = std::fs::read(&cover_path) else {
+            return json_response(StatusCode::NOT_FOUND, r#"{"error":"cover file missing"}"#);
+        };
+        let mime = guess_mime(&cover_path);
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CONTENT_LENGTH, bytes.len().to_string())
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(bytes)
+            .unwrap_or_else(|_| {
+                json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    r#"{"error":"response build"}"#,
+                )
+            });
     }
 
     json_response(StatusCode::NOT_FOUND, r#"{"error":"unknown media host"}"#)

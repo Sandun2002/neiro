@@ -1,12 +1,15 @@
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::db::Database;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+use crate::local;
+use crate::lyrics;
 use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, HistoryEntry, HomeShelf, LibrarySearchResult,
-    PlaylistDetail, PlaylistSummary, RemotePlaylistDetail, SearchResults, StreamMeta, Track,
-    WindowRuntimeState, YtmAccountStatus,
+    LocalFolder, LyricsResult, PlaylistDetail, PlaylistSummary, RemotePlaylistDetail, ScanSummary,
+    SearchResults, StreamMeta, Track, WindowRuntimeState, YtmAccountStatus,
 };
 use crate::window::{self, WindowManager};
 use crate::ytmusic::{auth, signin, YtMusicService};
@@ -330,4 +333,97 @@ pub async fn ytm_account_disconnect(
     let status = db.clear_ytm_account()?;
     let _ = app.emit("neiro:ytm-account", &status);
     Ok(status)
+}
+
+#[tauri::command]
+pub async fn lyrics_get(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    track: Track,
+    force_refresh: Option<bool>,
+) -> AppResult<LyricsResult> {
+    lyrics::fetch_lyrics(&ytm.client, &db, &track, force_refresh.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub fn lyrics_set_offset(
+    db: State<'_, Database>,
+    track_id: String,
+    offset_ms: i64,
+) -> AppResult<i64> {
+    lyrics::set_offset(&db, &track_id, offset_ms)
+}
+
+#[tauri::command]
+pub fn local_folders(db: State<'_, Database>) -> AppResult<Vec<LocalFolder>> {
+    db.list_local_folders()
+}
+
+#[tauri::command]
+pub async fn local_pick_folder(app: AppHandle) -> AppResult<Option<String>> {
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Choose a music folder")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("folder picker task failed: {e}")))?;
+
+    Ok(picked.and_then(|fp| fp.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub async fn local_add_folder(app: AppHandle, path: String) -> AppResult<ScanSummary> {
+    let clean = path.trim().to_string();
+    if clean.is_empty() {
+        return Err(AppError::InvalidInput("folder path cannot be empty".into()));
+    }
+    if !std::path::Path::new(&clean).is_dir() {
+        return Err(AppError::InvalidInput(format!("not a directory: {clean}")));
+    }
+
+    let app_clone = app.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let db = app_clone.state::<Database>();
+        db.add_local_folder(&clean)?;
+        let app_data = app_clone
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Internal(format!("app_data_dir unavailable: {e}")))?;
+        local::scan_folder(&db, &app_data, &clean)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("scan task failed: {e}")))??;
+
+    let _ = app.emit("neiro:local-library", &summary);
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn local_remove_folder(db: State<'_, Database>, path: String) -> AppResult<usize> {
+    db.remove_local_folder(&path)
+}
+
+#[tauri::command]
+pub async fn local_rescan(app: AppHandle) -> AppResult<ScanSummary> {
+    let app_clone = app.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let db = app_clone.state::<Database>();
+        let app_data = app_clone
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Internal(format!("app_data_dir unavailable: {e}")))?;
+        local::scan_all_folders(&db, &app_data)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("rescan task failed: {e}")))??;
+
+    let _ = app.emit("neiro:local-library", &summary);
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn local_tracks(db: State<'_, Database>) -> AppResult<Vec<Track>> {
+    db.list_local_tracks()
 }

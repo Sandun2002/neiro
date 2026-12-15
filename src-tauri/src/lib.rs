@@ -1,13 +1,15 @@
 mod commands;
 mod db;
 mod error;
+mod local;
+mod lyrics;
 mod media_protocol;
 mod models;
 mod window;
 mod ytmusic;
 
 use serde_json::{Map, Value};
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 use crate::db::Database;
 use crate::window::WindowManager;
@@ -16,6 +18,7 @@ use crate::ytmusic::YtMusicService;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("neiro-media", |ctx, request, responder| {
             media_protocol::handle_media_request_async(
                 ctx.app_handle().clone(),
@@ -61,6 +64,27 @@ pub fn run() {
                 let _ = win.show();
                 let _ = win.set_focus();
             }
+
+            // Deferred startup rescan (4s) so initial UI paint stays instantaneous
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                let scan_app = app_handle.clone();
+                if let Ok(Ok(summary)) = tokio::task::spawn_blocking(move || {
+                    let db = scan_app.state::<Database>();
+                    let data_dir = scan_app
+                        .path()
+                        .app_data_dir()
+                        .map_err(|e| error::AppError::Internal(e.to_string()))?;
+                    local::scan_all_folders(&db, &data_dir)
+                })
+                .await
+                {
+                    if summary.added > 0 || summary.updated > 0 || summary.removed > 0 {
+                        let _ = app_handle.emit("neiro:local-library", summary);
+                    }
+                }
+            });
 
             Ok(())
         })
@@ -153,6 +177,14 @@ pub fn run() {
             commands::ytm_import_cookies,
             commands::ytm_refresh_account,
             commands::ytm_account_disconnect,
+            commands::lyrics_get,
+            commands::lyrics_set_offset,
+            commands::local_folders,
+            commands::local_pick_folder,
+            commands::local_add_folder,
+            commands::local_remove_folder,
+            commands::local_rescan,
+            commands::local_tracks,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Neiro application");

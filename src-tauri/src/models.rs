@@ -366,3 +366,54 @@ pub struct StreamMeta {
     pub is_premium_stream: bool,
     pub duration_ms: Option<i64>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricLine {
+    pub time_ms: i64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsResult {
+    pub track_id: String,
+    pub source: Option<String>,
+    pub kind: String,
+    pub lines: Vec<LyricLine>,
+    pub plain: Option<String>,
+    pub offset_ms: i64,
+    pub fetched_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFolder {
+    pub path: String,
+    pub added_at: i64,
+    pub track_count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanSummary {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalTrackRecord {
+    pub id: String,
+    pub path: String,
+    pub folder: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub cover: Option<String>,
+    pub format: String,
+    pub size: i64,
+    pub mtime: i64,
+}

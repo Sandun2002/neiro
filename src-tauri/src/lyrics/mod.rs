@@ -1,0 +1,337 @@
+pub mod lrc;
+
+use std::sync::OnceLock;
+
+use chrono::Utc;
+use regex::Regex;
+use serde::Deserialize;
+
+use crate::db::Database;
+use crate::error::{AppError, AppResult};
+use crate::models::{LyricsResult, Track};
+use crate::ytmusic::innertube::InnerTubeClient;
+
+const CACHE_TTL_MS: i64 = 30 * 24 * 3600 * 1000;
+const LRCLIB_USER_AGENT: &str = "Neiro/0.1.0 (https://neiro.dev)";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LrclibEntry {
+    track_name: Option<String>,
+    artist_name: Option<String>,
+    duration: Option<f64>,
+    instrumental: Option<bool>,
+    plain_lyrics: Option<String>,
+    synced_lyrics: Option<String>,
+}
+
+fn feat_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*[(\[]\s*(feat\.?|ft\.?|featuring|with)\s[^)\]]*[)\]]")
+            .expect("valid feat regex")
+    })
+}
+
+fn noise_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\s*[(\[][^)\]]*(official|video|audio|lyrics?|visuali[sz]er|hd|4k|remaster(ed)?)[^)\]]*[)\]]",
+        )
+        .expect("valid noise regex")
+    })
+}
+
+pub fn clean_title(raw: &str) -> String {
+    let step1 = feat_regex().replace_all(raw, "");
+    let step2 = noise_regex().replace_all(&step1, "");
+    let cleaned = step2.trim();
+    if cleaned.is_empty() {
+        raw.trim().to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+pub async fn fetch_lyrics(
+    client: &InnerTubeClient,
+    db: &Database,
+    track: &Track,
+    force_refresh: bool,
+) -> AppResult<LyricsResult> {
+    let now = Utc::now().timestamp_millis();
+    let existing = db.get_lyrics_cache(&track.id)?;
+
+    if !force_refresh {
+        if let Some(ref cached) = existing {
+            let fresh = now - cached.fetched_at < CACHE_TTL_MS;
+            if fresh && (cached.kind != "none" || now - cached.fetched_at < 24 * 3600 * 1000) {
+                return Ok(cached.clone());
+            }
+        }
+    }
+
+    let preserved_offset = existing.as_ref().map(|e| e.offset_ms).unwrap_or(0);
+    let artist = track
+        .artists
+        .first()
+        .map(|a| a.name.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown Artist");
+    let title = clean_title(&track.title);
+    let album = track
+        .album
+        .as_ref()
+        .map(|a| a.name.trim())
+        .filter(|s| !s.is_empty());
+    let duration_secs = track.duration_ms.map(|ms| (ms as f64 / 1000.0).round() as i64);
+
+    // Source 1: LRCLIB exact match, then search fallback
+    if let Some(mut res) =
+        query_lrclib(client, &track.id, &title, artist, album, duration_secs).await
+    {
+        res.offset_ms = preserved_offset;
+        db.save_lyrics_cache(&res)?;
+        return Ok(res);
+    }
+
+    // Source 2: YouTube Music fallback for YTM tracks
+    if track.provider == "ytmusic" && !track.provider_id.is_empty() {
+        let cookies = db.get_ytm_cookies().unwrap_or_default();
+        let account = db.get_ytm_account_status().unwrap_or_default();
+        if let Ok(Some(plain_text)) = client
+            .fetch_ytm_lyrics(&track.provider_id, &cookies, &account)
+            .await
+        {
+            let res = LyricsResult {
+                track_id: track.id.clone(),
+                source: Some("YouTube Music".to_string()),
+                kind: "plain".to_string(),
+                lines: Vec::new(),
+                plain: Some(plain_text),
+                offset_ms: preserved_offset,
+                fetched_at: now,
+            };
+            db.save_lyrics_cache(&res)?;
+            return Ok(res);
+        }
+    }
+
+    let empty = LyricsResult {
+        track_id: track.id.clone(),
+        source: None,
+        kind: "none".to_string(),
+        lines: Vec::new(),
+        plain: None,
+        offset_ms: preserved_offset,
+        fetched_at: now,
+    };
+    db.save_lyrics_cache(&empty)?;
+    Ok(empty)
+}
+
+async fn query_lrclib(
+    client: &InnerTubeClient,
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    duration_secs: Option<i64>,
+) -> Option<LyricsResult> {
+    let mut url = url::Url::parse("https://lrclib.net/api/get").ok()?;
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("track_name", title);
+        qp.append_pair("artist_name", artist);
+        if let Some(alb) = album {
+            qp.append_pair("album_name", alb);
+        }
+        if let Some(dur) = duration_secs {
+            if dur > 0 {
+                qp.append_pair("duration", &dur.to_string());
+            }
+        }
+    }
+
+    if let Ok(resp) = client
+        .http
+        .get(url)
+        .header("User-Agent", LRCLIB_USER_AGENT)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(entry) = resp.json::<LrclibEntry>().await {
+                if let Some(result) = entry_to_result(track_id, entry) {
+                    if result.kind == "synced" || result.kind == "instrumental" {
+                        return Some(result);
+                    }
+                    // Keep plain hit as fallback if search also has no synced lyrics
+                    if let Some(searched) =
+                        search_lrclib(client, track_id, title, artist, duration_secs).await
+                    {
+                        if searched.kind == "synced" {
+                            return Some(searched);
+                        }
+                    }
+                    return Some(result);
+                }
+            }
+        }
+    }
+
+    search_lrclib(client, track_id, title, artist, duration_secs).await
+}
+
+async fn search_lrclib(
+    client: &InnerTubeClient,
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    duration_secs: Option<i64>,
+) -> Option<LyricsResult> {
+    let mut url = url::Url::parse("https://lrclib.net/api/search").ok()?;
+    let q = if artist.eq_ignore_ascii_case("Unknown Artist") {
+        title.to_string()
+    } else {
+        format!("{artist} {title}")
+    };
+    url.query_pairs_mut().append_pair("q", &q);
+
+    let resp = client
+        .http
+        .get(url)
+        .header("User-Agent", LRCLIB_USER_AGENT)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let entries = resp.json::<Vec<LrclibEntry>>().await.ok()?;
+    let title_lower = title.to_ascii_lowercase();
+    let artist_lower = artist.to_ascii_lowercase();
+
+    let best = entries
+        .into_iter()
+        .filter(|e| {
+            let has_text = e
+                .synced_lyrics
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+                || e.plain_lyrics
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+                || e.instrumental == Some(true);
+            if !has_text {
+                return false;
+            }
+            if let (Some(target), Some(cand)) = (duration_secs, e.duration) {
+                if (cand.round() as i64 - target).abs() > 15 {
+                    return false;
+                }
+            }
+            true
+        })
+        .max_by_key(|e| {
+            let synced_bonus = if e
+                .synced_lyrics
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+            {
+                100
+            } else {
+                0
+            };
+            let title_match = e
+                .track_name
+                .as_deref()
+                .map(|t| t.to_ascii_lowercase().contains(&title_lower))
+                .unwrap_or(false) as i32
+                * 20;
+            let artist_match = e
+                .artist_name
+                .as_deref()
+                .map(|a| a.to_ascii_lowercase().contains(&artist_lower))
+                .unwrap_or(false) as i32
+                * 15;
+            let dur_penalty = match (duration_secs, e.duration) {
+                (Some(t), Some(c)) => -(c.round() as i64 - t).abs() as i32,
+                _ => 0,
+            };
+            synced_bonus + title_match + artist_match + dur_penalty
+        })?;
+
+    entry_to_result(track_id, best)
+}
+
+fn entry_to_result(track_id: &str, entry: LrclibEntry) -> Option<LyricsResult> {
+    let now = Utc::now().timestamp_millis();
+
+    if entry.instrumental == Some(true) {
+        return Some(LyricsResult {
+            track_id: track_id.to_string(),
+            source: Some("LRCLIB".to_string()),
+            kind: "instrumental".to_string(),
+            lines: Vec::new(),
+            plain: None,
+            offset_ms: 0,
+            fetched_at: now,
+        });
+    }
+
+    if let Some(synced) = entry.synced_lyrics.filter(|s| !s.trim().is_empty()) {
+        let lines = lrc::parse_lrc(&synced);
+        if !lines.is_empty() {
+            return Some(LyricsResult {
+                track_id: track_id.to_string(),
+                source: Some("LRCLIB".to_string()),
+                kind: "synced".to_string(),
+                lines,
+                plain: entry.plain_lyrics.filter(|s| !s.trim().is_empty()),
+                offset_ms: 0,
+                fetched_at: now,
+            });
+        }
+    }
+
+    if let Some(plain) = entry.plain_lyrics.filter(|s| !s.trim().is_empty()) {
+        return Some(LyricsResult {
+            track_id: track_id.to_string(),
+            source: Some("LRCLIB".to_string()),
+            kind: "plain".to_string(),
+            lines: Vec::new(),
+            plain: Some(plain),
+            offset_ms: 0,
+            fetched_at: now,
+        });
+    }
+
+    None
+}
+
+pub fn set_offset(db: &Database, track_id: &str, offset_ms: i64) -> AppResult<i64> {
+    if track_id.trim().is_empty() {
+        return Err(AppError::InvalidInput("track_id cannot be empty".into()));
+    }
+    db.set_lyrics_offset(track_id, offset_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_video_packaging_from_titles() {
+        assert_eq!(
+            clean_title("Midnight Signal (Official Music Video) [4K]"),
+            "Midnight Signal"
+        );
+        assert_eq!(clean_title("Neon Drive (feat. Kairo)"), "Neon Drive");
+    }
+}

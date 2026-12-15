@@ -322,6 +322,54 @@ impl InnerTubeClient {
         .await?;
         Ok(())
     }
+
+    pub async fn fetch_ytm_lyrics(
+        &self,
+        video_id: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<Option<String>> {
+        let next = self
+            .post(
+                "next",
+                json!({
+                    "videoId": video_id,
+                    "isAudioOnly": true
+                }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+
+        let mut tabs = Vec::new();
+        collect_objects(&next, "tabRenderer", &mut tabs);
+        let lyrics_browse_id = tabs
+            .into_iter()
+            .filter_map(|t| {
+                t["endpoint"]["browseEndpoint"]["browseId"]
+                    .as_str()
+                    .map(|s| s.to_string())
+            })
+            .find(|id| id.starts_with("MPLYt"));
+
+        let Some(browse_id) = lyrics_browse_id else {
+            return Ok(None);
+        };
+
+        let browse = self
+            .post(
+                "browse",
+                json!({ "browseId": browse_id }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+
+        let text = find_first_object(&browse, "musicDescriptionShelfRenderer")
+            .and_then(|shelf| runs_text(&shelf["description"]));
+
+        Ok(text.filter(|t| !t.trim().is_empty()))
+    }
 }
 
 fn size_suffix_regex() -> &'static Regex {
