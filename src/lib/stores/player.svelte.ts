@@ -239,7 +239,14 @@ class PlayerStore {
     });
 
     if (track.isLocal && track.id) {
-      await this.engine.loadAndPlay(`neiro-media://local/${encodeURIComponent(track.id)}`);
+      const encoded = encodeURIComponent(track.id);
+      const isWin =
+        appStore.appInfo?.platform === "windows" ||
+        (typeof navigator !== "undefined" && navigator.userAgent.includes("Windows"));
+      const localUrl = isWin
+        ? `http://neiro-media.localhost/local/${encoded}`
+        : `neiro-media://localhost/local/${encoded}`;
+      await this.engine.loadAndPlay(localUrl);
       this.warmUpcomingTrack();
       return;
     }

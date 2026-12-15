@@ -266,7 +266,7 @@ pub async fn player_resolve_stream(
         if local_path.exists() {
             return Ok(StreamMeta {
                 video_id: video_id.clone(),
-                stream_url: format!("neiro-media://local/{video_id}"),
+                stream_url: crate::media_protocol::media_url("local", &video_id),
                 mime: "audio/mp4".to_string(),
                 bitrate_kbps: None,
                 codec: Some("offline".to_string()),
@@ -281,7 +281,7 @@ pub async fn player_resolve_stream(
     let info = ytm.resolve_stream(&video_id, &settings, &db).await?;
     Ok(StreamMeta {
         video_id: info.video_id.clone(),
-        stream_url: format!("neiro-media://stream/{}", info.video_id),
+        stream_url: crate::media_protocol::media_url("stream", &info.video_id),
         mime: info.mime,
         bitrate_kbps: info.bitrate_kbps,
         codec: info.codec,

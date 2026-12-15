@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
-use tauri::http::{header, Request, Response, StatusCode};
+use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager, UriSchemeResponder};
 
 use crate::db::Database;
@@ -13,8 +13,54 @@ use crate::models::StreamInfo;
 use crate::ytmusic::YtMusicService;
 
 const ACTIVATION_WINDOW_MS: i64 = 4_500;
-const INITIAL_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+const INITIAL_CHUNK_BYTES: u64 = 1024 * 1024;
 const MAX_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
+pub fn media_url(kind: &str, id: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://neiro-media.localhost/{kind}/{id}")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("neiro-media://localhost/{kind}/{id}")
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_media_route(uri: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(uri).ok()?;
+    let host = parsed.host_str().unwrap_or_default();
+    let path = parsed.path().trim_start_matches('/');
+    let (kind, raw_id) = if host == "localhost" || host == "neiro-media.localhost" {
+        match path.split_once('/') {
+            Some((k, rest)) => (k.to_string(), rest.to_string()),
+            None => (path.to_string(), String::new()),
+        }
+    } else {
+        (host.to_string(), path.to_string())
+    };
+    Some((kind, percent_decode(&raw_id)))
+}
 
 pub fn handle_media_request_async(
     app: AppHandle,
@@ -28,13 +74,27 @@ pub fn handle_media_request_async(
 }
 
 async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if request.method() == Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Length, Content-Range, Accept-Ranges",
+            )
+            .header(header::ACCESS_CONTROL_MAX_AGE, "86400")
+            .body(Vec::new())
+            .unwrap_or_default();
+    }
+
     let uri = request.uri().to_string();
-    let Ok(parsed) = url::Url::parse(&uri) else {
+    let Some((kind, id)) = parse_media_route(&uri) else {
         return json_response(StatusCode::BAD_REQUEST, r#"{"error":"invalid uri"}"#);
     };
 
-    let host = parsed.host_str().unwrap_or_default();
-    if host == "health" {
+    if kind == "health" {
         return json_response(StatusCode::OK, r#"{"ok":true,"scheme":"neiro-media"}"#);
     }
 
@@ -44,8 +104,7 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    if host == "local" {
-        let id = parsed.path().trim_start_matches('/');
+    if kind == "local" {
         if id.is_empty() {
             return json_response(StatusCode::BAD_REQUEST, r#"{"error":"missing track id"}"#);
         }
@@ -55,7 +114,7 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
                 r#"{"error":"db unavailable"}"#,
             );
         };
-        let path = match db.resolve_media_path(id) {
+        let path = match db.resolve_media_path(&id) {
             Ok(Some(p)) => p,
             Ok(None) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"media not found"}"#),
             Err(e) => {
@@ -68,13 +127,11 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
         return serve_file_with_range(&path, range_header.as_deref());
     }
 
-    if host == "stream" {
-        let video_id = parsed.path().trim_start_matches('/').to_string();
-        return serve_remote_stream(app, &video_id, range_header.as_deref()).await;
+    if kind == "stream" {
+        return serve_remote_stream(app, &id, range_header.as_deref()).await;
     }
 
-    if host == "cover" {
-        let id = parsed.path().trim_start_matches('/');
+    if kind == "cover" {
         if id.is_empty() {
             return json_response(StatusCode::BAD_REQUEST, r#"{"error":"missing track id"}"#);
         }
@@ -90,7 +147,7 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
                 r#"{"error":"app_data_dir unavailable"}"#,
             );
         };
-        let filename = match db.resolve_cover_filename(id) {
+        let filename = match db.resolve_cover_filename(&id) {
             Ok(Some(f)) => f,
             Ok(None) => return json_response(StatusCode::NOT_FOUND, r#"{"error":"cover not found"}"#),
             Err(e) => {
@@ -162,14 +219,17 @@ async fn serve_remote_stream(
     };
 
     let upstream_range = compute_upstream_range(range_header);
-    let mut resp = match fetch_upstream_range(&ytm, &info, &upstream_range).await {
+    let mut resp = match fetch_upstream_range(&ytm, &info, &upstream_range, true).await {
         Ok(r) => r,
-        Err(e) => {
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                &format!(r#"{{"error":"{}"}}"#, e),
-            )
-        }
+        Err(_) => match fetch_upstream_range(&ytm, &info, &upstream_range, false).await {
+            Ok(r) => r,
+            Err(e) => {
+                return json_response(
+                    StatusCode::BAD_GATEWAY,
+                    &format!(r#"{{"error":"{}"}}"#, e),
+                )
+            }
+        },
     };
 
     // Retry freshly-issued URLs during YouTube's 1-4.5s activation window
@@ -177,7 +237,7 @@ async fn serve_remote_stream(
         && Utc::now().timestamp_millis() - info.issued_at_ms < ACTIVATION_WINDOW_MS
     {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        match fetch_upstream_range(&ytm, &info, &upstream_range).await {
+        match fetch_upstream_range(&ytm, &info, &upstream_range, true).await {
             Ok(r) => resp = r,
             Err(_) => break,
         }
@@ -190,7 +250,7 @@ async fn serve_remote_stream(
         ytm.invalidate_stream(video_id).await;
         if let Ok(fresh) = ytm.resolve_stream(video_id, &settings, &db).await {
             info = fresh;
-            if let Ok(r) = fetch_upstream_range(&ytm, &info, &upstream_range).await {
+            if let Ok(r) = fetch_upstream_range(&ytm, &info, &upstream_range, true).await {
                 resp = r;
             }
         }
@@ -246,8 +306,23 @@ async fn fetch_upstream_range(
     ytm: &YtMusicService,
     info: &StreamInfo,
     range: &str,
+    pooled: bool,
 ) -> Result<reqwest::Response, reqwest::Error> {
-    let mut req = ytm.client.http.get(&info.url).header("Range", range);
+    let fresh_client;
+    let client = if pooled {
+        &ytm.client.http
+    } else {
+        fresh_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(20))
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        &fresh_client
+    };
+
+    let mut req = client.get(&info.url).header("Range", range);
     for (k, v) in &info.headers {
         if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
             req = req.header(k, v);
@@ -411,4 +486,33 @@ fn json_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body.as_bytes().to_vec())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_windows_localhost_and_legacy_media_routes() {
+        assert_eq!(
+            parse_media_route("neiro-media://localhost/stream/lwk5OUII9Vc"),
+            Some(("stream".into(), "lwk5OUII9Vc".into()))
+        );
+        assert_eq!(
+            parse_media_route("http://neiro-media.localhost/stream/lwk5OUII9Vc"),
+            Some(("stream".into(), "lwk5OUII9Vc".into()))
+        );
+        assert_eq!(
+            parse_media_route("neiro-media://stream/lwk5OUII9Vc"),
+            Some(("stream".into(), "lwk5OUII9Vc".into()))
+        );
+        assert_eq!(
+            parse_media_route("neiro-media://localhost/local/track%201"),
+            Some(("local".into(), "track 1".into()))
+        );
+        assert_eq!(
+            parse_media_route("neiro-media://localhost/health"),
+            Some(("health".into(), String::new()))
+        );
+    }
 }

@@ -788,7 +788,7 @@ impl Database {
         })? {
             if let Ok((id, path, title, artist, album, duration_ms, cover)) = row {
                 if !tracks.iter().any(|t| t.id == id) {
-                    let cover_url = cover.map(|_| format!("neiro-media://cover/{id}"));
+                    let cover_url = cover.map(|_| crate::media_protocol::media_url("cover", &id));
                     tracks.push(Track {
                         id: id.clone(),
                         provider: "local".to_string(),
@@ -1092,7 +1092,7 @@ impl Database {
                 let album: Option<String> = r.get(4)?;
                 let duration_ms: Option<i64> = r.get(5)?;
                 let cover: Option<String> = r.get(6)?;
-                let cover_url = cover.map(|_| format!("neiro-media://cover/{id}"));
+                let cover_url = cover.map(|_| crate::media_protocol::media_url("cover", &id));
                 Ok(Track {
                     id: id.clone(),
                     provider: "local".to_string(),
@@ -1513,7 +1513,10 @@ mod tests {
 
         let tracks = db.list_local_tracks().unwrap();
         assert_eq!(tracks.len(), 1);
-        assert_eq!(tracks[0].cover_url.as_deref(), Some("neiro-media://cover/local-1"));
+        assert_eq!(
+            tracks[0].cover_url.as_deref(),
+            Some(crate::media_protocol::media_url("cover", "local-1").as_str())
+        );
         assert_eq!(db.resolve_cover_filename("local-1").unwrap().as_deref(), Some("local-1.jpg"));
 
         let removed = db.remove_local_folder(r"C:\Music\Synth").unwrap();

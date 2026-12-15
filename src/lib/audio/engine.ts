@@ -83,7 +83,13 @@ export class AudioEngine {
     this.audio.addEventListener("pause", () => this.onStateChange?.(false));
     this.audio.addEventListener("error", () => {
       this.onStateChange?.(false);
-      this.onError?.(this.audio.error?.message || "Unable to decode audio source");
+      const err = this.audio.error;
+      const msg = err?.message
+        ? err.message
+        : err
+          ? `Unable to decode audio source (code ${err.code})`
+          : "Unable to decode audio source";
+      this.onError?.(msg);
     });
   }
 
@@ -183,7 +189,9 @@ export class AudioEngine {
     if (this.ctx?.state === "suspended") {
       await this.ctx.resume();
     }
+    this.audio.pause();
     this.audio.src = url;
+    this.audio.load();
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
       this.gainNode.gain.setValueAtTime(0.01, now);
