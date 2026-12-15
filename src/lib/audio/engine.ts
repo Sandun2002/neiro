@@ -16,10 +16,23 @@ export interface AudioTimeUpdate {
   duration: number;
 }
 
+function createRoomImpulse(ctx: AudioContext, durationSecs = 1.8, decay = 2.6): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const length = Math.floor(rate * durationSecs);
+  const impulse = ctx.createBuffer(2, length, rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    for (let i = 0; i < length; i++) {
+      const env = Math.pow(1 - i / length, decay);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+  }
+  return impulse;
+}
+
 /**
- * Web Audio / AudioWorklet-ready playback & DSP engine.
- * Routes an HTML5 <audio> element through a 10-band BiquadFilter EQ chain,
- * Bass shelf, GainNode, and AnalyserNode so streams & local files share identical DSP.
+ * Web Audio DSP playback engine:
+ * source -> bass shelf -> 10-band EQ -> dry/wet Reverb -> 8D Spatial Orbit Panner -> Loudness Normalization -> Gain -> Analyser -> destination.
  */
 export class AudioEngine {
   private audio: HTMLAudioElement;
@@ -27,9 +40,18 @@ export class AudioEngine {
   private source: MediaElementAudioSourceNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private bassFilter: BiquadFilterNode | null = null;
+  private dryGain: GainNode | null = null;
+  private wetGain: GainNode | null = null;
+  private convolver: ConvolverNode | null = null;
+  private panner: StereoPannerNode | null = null;
+  private orbitOsc: OscillatorNode | null = null;
+  private orbitDepth: GainNode | null = null;
+  private normGain: GainNode | null = null;
   private gainNode: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private timeDomainBuf: Float32Array<ArrayBuffer> | null = null;
   private lastEffects: AudioEffects | null = null;
+  private normDb = 0;
 
   onTimeUpdate?: (info: AudioTimeUpdate) => void;
   onEnded?: () => void;
@@ -87,9 +109,31 @@ export class AudioEngine {
       return f;
     });
 
+    const dryGain = ctx.createGain();
+    dryGain.gain.value = 1;
+    const wetGain = ctx.createGain();
+    wetGain.gain.value = 0;
+    const convolver = ctx.createConvolver();
+    convolver.buffer = createRoomImpulse(ctx);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = 0;
+    const orbitOsc = ctx.createOscillator();
+    orbitOsc.type = "sine";
+    orbitOsc.frequency.value = 0.12;
+    const orbitDepth = ctx.createGain();
+    orbitDepth.gain.value = 0;
+    orbitOsc.connect(orbitDepth);
+    orbitDepth.connect(panner.pan);
+    orbitOsc.start();
+
+    const normGain = ctx.createGain();
+    normGain.gain.value = Math.pow(10, this.normDb / 20);
+
     const gain = ctx.createGain();
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
+    analyser.fftSize = 1024;
+    this.timeDomainBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
 
     let node: AudioNode = source;
     node.connect(bass);
@@ -98,7 +142,16 @@ export class AudioEngine {
       node.connect(f);
       node = f;
     }
-    node.connect(gain);
+
+    // Dry + Reverb parallel mix into 8D panner -> loudness norm -> master -> analyser
+    node.connect(dryGain);
+    node.connect(convolver);
+    convolver.connect(wetGain);
+    dryGain.connect(panner);
+    wetGain.connect(panner);
+
+    panner.connect(normGain);
+    normGain.connect(gain);
     gain.connect(analyser);
     analyser.connect(ctx.destination);
 
@@ -106,6 +159,13 @@ export class AudioEngine {
     this.source = source;
     this.bassFilter = bass;
     this.eqFilters = filters;
+    this.dryGain = dryGain;
+    this.wetGain = wetGain;
+    this.convolver = convolver;
+    this.panner = panner;
+    this.orbitOsc = orbitOsc;
+    this.orbitDepth = orbitDepth;
+    this.normGain = normGain;
     this.gainNode = gain;
     this.analyser = analyser;
 
@@ -124,6 +184,11 @@ export class AudioEngine {
       await this.ctx.resume();
     }
     this.audio.src = url;
+    if (this.gainNode && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.gainNode.gain.setValueAtTime(0.01, now);
+      this.gainNode.gain.linearRampToValueAtTime(1, now + 0.025);
+    }
     await this.audio.play();
   }
 
@@ -132,13 +197,29 @@ export class AudioEngine {
     if (this.ctx?.state === "suspended") {
       await this.ctx.resume();
     }
+    if (this.gainNode && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.gainNode.gain.setValueAtTime(0.01, now);
+      this.gainNode.gain.linearRampToValueAtTime(1, now + 0.02);
+    }
     if (this.audio.src) {
       await this.audio.play();
     }
   }
 
   pause(): void {
-    this.audio.pause();
+    if (this.gainNode && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.gainNode.gain.setTargetAtTime(0.001, now, 0.008);
+      setTimeout(() => {
+        this.audio.pause();
+        if (this.gainNode && this.ctx) {
+          this.gainNode.gain.setValueAtTime(1, this.ctx.currentTime);
+        }
+      }, 22);
+    } else {
+      this.audio.pause();
+    }
   }
 
   seek(seconds: number): void {
@@ -150,9 +231,28 @@ export class AudioEngine {
     const clamped = Math.min(1, Math.max(0, volume));
     this.audio.volume = muted ? 0 : clamped;
     this.audio.muted = muted;
-    if (this.gainNode && this.ctx) {
-      this.gainNode.gain.setTargetAtTime(1, this.ctx.currentTime, 0.015);
+  }
+
+  setNormalizationGainDb(db: number): void {
+    const clamped = Math.min(6, Math.max(-10, db));
+    this.normDb = clamped;
+    if (this.normGain && this.ctx) {
+      this.normGain.gain.setTargetAtTime(Math.pow(10, clamped / 20), this.ctx.currentTime, 0.08);
     }
+  }
+
+  sampleLoudnessDbfs(): number | null {
+    if (!this.analyser || !this.timeDomainBuf || this.audio.paused) return null;
+    this.analyser.getFloatTimeDomainData(this.timeDomainBuf);
+    let sumSq = 0;
+    for (let i = 0; i < this.timeDomainBuf.length; i++) {
+      const s = this.timeDomainBuf[i];
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / this.timeDomainBuf.length);
+    if (rms < 1e-6) return null;
+    const dbfs = 20 * Math.log10(rms);
+    return dbfs > -55 ? dbfs : null;
   }
 
   applyEffects(effects: AudioEffects): void {
@@ -173,6 +273,17 @@ export class AudioEngine {
       const targetBass = active ? Math.min(12, Math.max(0, effects.bass)) : 0;
       this.bassFilter.gain.setTargetAtTime(targetBass, now, 0.02);
     }
+
+    if (this.wetGain && this.dryGain) {
+      const reverb = active ? Math.min(1, Math.max(0, effects.reverb)) : 0;
+      this.wetGain.gain.setTargetAtTime(reverb * 0.65, now, 0.03);
+      this.dryGain.gain.setTargetAtTime(1 - reverb * 0.25, now, 0.03);
+    }
+
+    if (this.orbitDepth) {
+      const spatial = active ? Math.min(1, Math.max(0, effects.spatial8d)) : 0;
+      this.orbitDepth.gain.setTargetAtTime(spatial * 0.85, now, 0.04);
+    }
   }
 
   getFrequencyData(target: Uint8Array<ArrayBuffer>): boolean {
@@ -184,6 +295,13 @@ export class AudioEngine {
   dispose(): void {
     this.audio.pause();
     this.audio.src = "";
+    try {
+      this.orbitOsc?.stop();
+    } catch {
+      // ignore if already stopped
+    }
+    this.convolver?.disconnect();
+    this.panner?.disconnect();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

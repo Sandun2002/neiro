@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
+  import { downloadsStore } from "$lib/stores/downloads.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import type { Track } from "$lib/types";
@@ -24,6 +25,8 @@
   const isCurrent = $derived(playerStore.currentTrack?.id === track.id);
   const isLoading = $derived(playerStore.loadingTrackId === track.id);
   const liked = $derived(libraryStore.isLiked(track.id));
+  const isDownloaded = $derived(downloadsStore.downloadedIds.has(track.id));
+  const isDownloading = $derived(downloadsStore.activeIds.has(track.id));
 
   async function addToPlaylist(playlistId: string, playlistName: string) {
     menuOpen = false;
@@ -128,8 +131,36 @@
     </div>
   {/if}
 
-  <!-- Actions: Like, Add to Playlist, Duration -->
+  <!-- Actions: Download, Like, Add to Playlist, Duration -->
   <div class="flex items-center gap-1.5 shrink-0">
+    {#if !track.isLocal}
+      {#if isDownloading}
+        <span
+          class="size-7 grid place-items-center text-[var(--accent)]"
+          title="Downloading..."
+        >
+          <span class="size-3.5 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin"></span>
+        </span>
+      {:else if isDownloaded}
+        <span
+          class="size-7 grid place-items-center text-[var(--accent)]"
+          title="Saved for offline playback"
+        >
+          <Icon name="check" size={14} />
+        </span>
+      {:else}
+        <button
+          type="button"
+          onclick={() => void downloadsStore.start(track)}
+          class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-[var(--accent)] hover:bg-white/[0.06] transition"
+          title="Download for offline"
+          aria-label="Download track"
+        >
+          <Icon name="download" size={14} />
+        </button>
+      {/if}
+    {/if}
+
     <button
       type="button"
       onclick={() => void libraryStore.toggleLike(track)}

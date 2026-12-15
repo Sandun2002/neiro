@@ -94,6 +94,8 @@ export interface AppSettings {
   ytmSyncLikes: boolean;
   ytmReportPlays: boolean;
   prepareUpcoming: boolean;
+  downloadDir: string | null;
+  downloadFormat: "original" | "m4a" | "mp3" | string;
   effects: AudioEffects;
   onboarded: boolean;
 }
@@ -231,10 +233,40 @@ export interface ScanSummary {
   total: number;
 }
 
+export interface DownloadItem {
+  id: string;
+  track: Track;
+  format: string;
+  quality: string;
+  state: "downloading" | "converting" | "completed" | "failed" | "cancelled" | string;
+  progress: number;
+  path: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface LoudnessRecord {
+  trackId: string;
+  lufs: number;
+  peak: number;
+  measuredMs: number;
+}
+
+export interface PresencePayload {
+  title: string;
+  artist: string;
+  album: string | null;
+  isPlaying: boolean;
+  elapsedSecs: number | null;
+  durationSecs: number | null;
+}
+
 export type NavRoute =
   | { kind: "home" }
   | { kind: "search"; query?: string }
   | { kind: "library"; tab?: "playlists" | "liked" | "history" | "local" }
+  | { kind: "downloads" }
   | { kind: "playlist"; id: string }
   | { kind: "album"; id: string }
   | { kind: "artist"; id: string }

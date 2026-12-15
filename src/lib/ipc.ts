@@ -6,13 +6,16 @@ import type {
   AppInfo,
   AppSettings,
   ArtistDetail,
+  DownloadItem,
   HistoryEntry,
   HomeShelf,
   LibrarySearchResult,
   LocalFolder,
+  LoudnessRecord,
   LyricsResult,
   PlaylistDetail,
   PlaylistSummary,
+  PresencePayload,
   RemotePlaylistDetail,
   ScanSummary,
   SearchResults,
@@ -53,6 +56,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   ytmSyncLikes: true,
   ytmReportPlays: true,
   prepareUpcoming: true,
+  downloadDir: null,
+  downloadFormat: "original",
   effects: {
     eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     preset: "flat",
@@ -181,7 +186,10 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
     case "provider_radio":
     case "local_folders":
     case "local_tracks":
+    case "downloads_list":
       return [] as T;
+    case "loudness_get":
+      return null as T;
     case "lyrics_get":
       return {
         trackId: "",
@@ -270,6 +278,20 @@ export const api = {
   removeLocalFolder: (path: string) => call<number>("local_remove_folder", { path }),
   rescanLocal: () => call<ScanSummary>("local_rescan"),
   getLocalTracks: () => call<Track[]>("local_tracks"),
+
+  listDownloads: () => call<DownloadItem[]>("downloads_list"),
+  startDownload: (track: Track, format?: string) =>
+    call<DownloadItem>("downloads_start", { track, format }),
+  cancelDownload: (id: string) => call<void>("downloads_cancel", { id }),
+  removeDownload: (id: string, deleteFile = false) =>
+    call<void>("downloads_remove", { id, deleteFile }),
+  chooseDownloadFolder: () => call<string | null>("downloads_choose_folder"),
+
+  getLoudness: (trackId: string) => call<LoudnessRecord | null>("loudness_get", { trackId }),
+  saveLoudness: (rec: LoudnessRecord) => call<void>("loudness_save", { rec }),
+
+  updatePresence: (payload: PresencePayload | null) =>
+    call<void>("presence_update", { payload }),
 };
 
 export async function listenLocalLibrary(
@@ -277,6 +299,24 @@ export async function listenLocalLibrary(
 ): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   return listen<ScanSummary>("neiro:local-library", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenDownloadUpdate(
+  handler: (item: DownloadItem) => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<DownloadItem>("neiro:download-update", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenPlayerCommand(
+  handler: (cmd: "toggle" | "next" | "prev") => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<"toggle" | "next" | "prev">("neiro:player-command", (event) => {
     handler(event.payload);
   });
 }

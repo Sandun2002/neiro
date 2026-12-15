@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   ytmSyncLikes: true,
   ytmReportPlays: true,
   prepareUpcoming: true,
+  downloadDir: null,
+  downloadFormat: "original",
   effects: {
     eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     preset: "flat",

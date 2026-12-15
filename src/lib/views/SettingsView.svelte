@@ -2,6 +2,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import { api } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
+  import { playerStore } from "$lib/stores/player.svelte";
   import { THEME_ARCHETYPES } from "$lib/theme/archetypes";
   import type { PerformanceMode, YtmAudioQuality } from "$lib/types";
 
@@ -74,10 +75,19 @@
   async function disconnectYtm() {
     authBusy = true;
     try {
-      appStore.ytmAccount = await api.disconnectYtmAccount();
+      const account = await api.disconnectYtmAccount();
+      appStore.ytmAccount = account;
       appStore.toast("Disconnected YouTube Music account", "info");
     } finally {
       authBusy = false;
+    }
+  }
+
+  async function pickDownloadDir() {
+    const dir = await api.chooseDownloadFolder();
+    if (dir) {
+      await appStore.updateSettings({ downloadDir: dir });
+      appStore.toast("Updated offline download folder", "success");
     }
   }
 </script>
@@ -453,10 +463,12 @@
         <input
           type="checkbox"
           checked={s.normalizeVolume}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              normalizeVolume: (e.currentTarget as HTMLInputElement).checked,
-            })}
+          onchange={(e) => {
+            const normalizeVolume = (e.currentTarget as HTMLInputElement).checked;
+            void appStore.updateSettings({ normalizeVolume }).then(() => {
+              playerStore.syncWithSettings();
+            });
+          }}
           class="accent-[var(--accent)] size-4"
         />
       </label>
@@ -496,18 +508,50 @@
       <label class="flex items-center justify-between p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] cursor-pointer">
         <div>
           <div class="text-xs font-medium text-[var(--fg-0)]">Discord Rich Presence</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Broadcast current song to Discord (Phase 4)</div>
+          <div class="text-[11px] text-[var(--fg-2)]">Broadcast current song to Discord</div>
         </div>
         <input
           type="checkbox"
           checked={s.discordRpc}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              discordRpc: (e.currentTarget as HTMLInputElement).checked,
-            })}
+          onchange={(e) => {
+            const discordRpc = (e.currentTarget as HTMLInputElement).checked;
+            void appStore.updateSettings({ discordRpc }).then(() => {
+              playerStore.syncWithSettings();
+            });
+          }}
           class="accent-[var(--accent)] size-4"
         />
       </label>
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)]">
+      <div class="min-w-0 flex-1">
+        <div class="text-xs font-medium text-[var(--fg-0)]">Offline Download Folder & Format</div>
+        <div class="font-mono-num text-[11px] text-[var(--fg-2)] truncate mt-0.5">
+          {s.downloadDir ?? "Default (Music/Neiro Downloads)"}
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <select
+          value={s.downloadFormat}
+          onchange={(e) =>
+            void appStore.updateSettings({
+              downloadFormat: (e.currentTarget as HTMLSelectElement).value,
+            })}
+          class="h-8 px-2.5 rounded-xl bg-black/30 border border-[var(--border-subtle)] text-xs text-[var(--fg-0)] outline-none"
+        >
+          <option value="original">Original</option>
+          <option value="m4a">M4A (AAC)</option>
+          <option value="mp3">MP3 (320k)</option>
+        </select>
+        <button
+          type="button"
+          onclick={() => void pickDownloadDir()}
+          class="h-8 px-3 rounded-xl text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-[var(--fg-0)] transition"
+        >
+          Change
+        </button>
+      </div>
     </div>
 
     <!-- Diagnostics Card -->

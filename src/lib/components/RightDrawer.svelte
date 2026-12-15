@@ -231,6 +231,44 @@
                 class="neiro-range w-full"
               />
             </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">Atmospheric Reverb</span>
+                <span class="font-mono-num text-[var(--fg-0)]">{Math.round(fx.reverb * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={fx.reverb}
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    reverb: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">8D Spatial Orbit</span>
+                <span class="font-mono-num text-[var(--fg-0)]">{Math.round(fx.spatial8d * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={fx.spatial8d}
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    spatial8d: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
           </div>
         </div>
       {/if}

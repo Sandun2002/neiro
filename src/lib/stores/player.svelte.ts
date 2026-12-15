@@ -1,10 +1,13 @@
 import { AudioEngine } from "$lib/audio/engine";
 import { api } from "$lib/ipc";
 import type { AudioEffects, StreamMeta, Track } from "$lib/types";
+import { formatArtists } from "$lib/utils/format";
 import { appStore } from "./app.svelte";
 import { libraryStore } from "./library.svelte";
 
 export type RepeatMode = "off" | "all" | "one";
+
+const TARGET_LUFS = -14.0;
 
 class PlayerStore {
   readonly engine = new AudioEngine();
@@ -20,13 +23,22 @@ class PlayerStore {
   shuffle = $state(false);
   repeat = $state<RepeatMode>("off");
 
+  private currentTrackLufs: number | null = null;
+  private loudnessSamples: number[] = [];
+  private loudnessSavedForTrack: string | null = null;
+  private lastSampleAt = 0;
+
   constructor() {
     this.engine.onTimeUpdate = ({ currentTime, duration }) => {
       this.currentTime = currentTime;
       if (duration > 0) this.duration = duration;
+      this.syncMediaPositionState();
+      this.sampleLoudnessTick();
     };
     this.engine.onStateChange = (playing) => {
       this.isPlaying = playing;
+      this.syncMediaSessionPlayback();
+      this.syncPresence();
     };
     this.engine.onEnded = () => {
       void this.next(true);
@@ -34,11 +46,126 @@ class PlayerStore {
     this.engine.onError = (message) => {
       appStore.toast(`Playback error: ${message}`, "warning");
     };
+
+    this.registerMediaSessionHandlers();
+  }
+
+  private registerMediaSessionHandlers(): void {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      ms.setActionHandler("play", () => void this.togglePlay());
+      ms.setActionHandler("pause", () => void this.togglePlay());
+      ms.setActionHandler("previoustrack", () => void this.prev());
+      ms.setActionHandler("nexttrack", () => void this.next(false));
+      ms.setActionHandler("seekto", (details) => {
+        if (typeof details.seekTime === "number") {
+          this.seek(details.seekTime);
+        }
+      });
+    } catch {
+      // ignore unsupported actions in older WebViews
+    }
+  }
+
+  private syncMediaSessionMetadata(): void {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const t = this.currentTrack;
+    if (!t) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+    const artwork = t.coverUrl ? [{ src: t.coverUrl, sizes: "512x512" }] : [];
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: t.title,
+      artist: formatArtists(t.artists),
+      album: t.album?.name ?? "Neiro",
+      artwork,
+    });
+  }
+
+  private syncMediaSessionPlayback(): void {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    navigator.mediaSession.playbackState = this.currentTrack
+      ? this.isPlaying
+        ? "playing"
+        : "paused"
+      : "none";
+  }
+
+  private syncMediaPositionState(): void {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    if (!this.currentTrack || this.duration <= 0) return;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: this.duration,
+        playbackRate: appStore.settings.effects.enabled ? appStore.settings.effects.speed : 1,
+        position: Math.min(this.duration, Math.max(0, this.currentTime)),
+      });
+    } catch {
+      // ignore position state errors
+    }
+  }
+
+  private syncPresence(): void {
+    if (!appStore.settings.discordRpc || !this.currentTrack) {
+      void api.updatePresence(null).catch(() => {});
+      return;
+    }
+    const t = this.currentTrack;
+    void api
+      .updatePresence({
+        title: t.title,
+        artist: formatArtists(t.artists),
+        album: t.album?.name ?? null,
+        isPlaying: this.isPlaying,
+        elapsedSecs: Math.floor(this.currentTime),
+        durationSecs: this.duration > 0 ? Math.floor(this.duration) : null,
+      })
+      .catch(() => {});
+  }
+
+  private applyNormalizationForCurrent(): void {
+    if (!appStore.settings.normalizeVolume || this.currentTrackLufs === null) {
+      this.engine.setNormalizationGainDb(0);
+      return;
+    }
+    this.engine.setNormalizationGainDb(TARGET_LUFS - this.currentTrackLufs);
+  }
+
+  private sampleLoudnessTick(): void {
+    const track = this.currentTrack;
+    if (!track || !this.isPlaying || this.loudnessSavedForTrack === track.id) return;
+    const now = performance.now();
+    if (now - this.lastSampleAt < 500) return;
+    this.lastSampleAt = now;
+
+    const sample = this.engine.sampleLoudnessDbfs();
+    if (sample === null) return;
+    this.loudnessSamples.push(sample);
+
+    if (this.loudnessSamples.length >= 24) {
+      const avg =
+        this.loudnessSamples.reduce((acc, v) => acc + v, 0) / this.loudnessSamples.length;
+      const peak = Math.max(...this.loudnessSamples);
+      this.loudnessSavedForTrack = track.id;
+      this.currentTrackLufs = avg;
+      this.applyNormalizationForCurrent();
+      void api
+        .saveLoudness({
+          trackId: track.id,
+          lufs: avg,
+          peak,
+          measuredMs: Math.round(this.currentTime * 1000),
+        })
+        .catch(() => {});
+    }
   }
 
   get audioQualityLabel(): string {
     if (this.currentTrack?.isLocal) return "Local Lossless / Source";
     if (this.activeStream && this.activeStream.videoId === this.currentTrack?.providerId) {
+      if (this.activeStream.codec === "offline") return "Offline · Saved";
       const bitrate = this.activeStream.bitrateKbps ? `${this.activeStream.bitrateKbps}k ` : "";
       const codec = this.activeStream.codec?.includes("mp4a")
         ? "AAC"
@@ -61,6 +188,14 @@ class PlayerStore {
   syncWithSettings(): void {
     this.engine.setVolume(appStore.settings.volume, appStore.settings.muted);
     this.engine.applyEffects(appStore.settings.effects);
+    this.applyNormalizationForCurrent();
+    this.syncPresence();
+  }
+
+  handleExternalCommand(cmd: "toggle" | "next" | "prev"): void {
+    if (cmd === "toggle") void this.togglePlay();
+    else if (cmd === "next") void this.next(false);
+    else if (cmd === "prev") void this.prev();
   }
 
   async playTrack(track: Track, newQueue?: Track[]): Promise<void> {
@@ -88,7 +223,20 @@ class PlayerStore {
     this.activeStream = null;
     this.currentTime = 0;
     this.duration = (track.durationMs ?? 0) / 1000;
+    this.currentTrackLufs = null;
+    this.loudnessSamples = [];
+    this.loudnessSavedForTrack = null;
     this.syncWithSettings();
+    this.syncMediaSessionMetadata();
+    this.syncPresence();
+
+    void api.getLoudness(track.id).then((rec) => {
+      if (rec && this.currentTrack?.id === track.id) {
+        this.currentTrackLufs = rec.lufs;
+        this.loudnessSavedForTrack = track.id;
+        this.applyNormalizationForCurrent();
+      }
+    });
 
     if (track.isLocal && track.id) {
       await this.engine.loadAndPlay(`neiro-media://local/${encodeURIComponent(track.id)}`);
@@ -173,6 +321,8 @@ class PlayerStore {
         nextIdx = 0;
       } else {
         this.isPlaying = false;
+        this.syncMediaSessionPlayback();
+        this.syncPresence();
         return;
       }
     }
@@ -200,6 +350,8 @@ class PlayerStore {
   seek(seconds: number): void {
     this.currentTime = seconds;
     this.engine.seek(seconds);
+    this.syncMediaPositionState();
+    this.syncPresence();
   }
 
   async setVolume(volume: number): Promise<void> {

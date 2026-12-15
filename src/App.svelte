@@ -8,12 +8,14 @@
   import Sidebar from "$lib/components/Sidebar.svelte";
   import Titlebar from "$lib/components/Titlebar.svelte";
   import ToastHost from "$lib/components/ToastHost.svelte";
-  import { listenLocalLibrary } from "$lib/ipc";
+  import { listenDownloadUpdate, listenLocalLibrary, listenPlayerCommand } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
+  import { downloadsStore } from "$lib/stores/downloads.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import AlbumView from "$lib/views/AlbumView.svelte";
   import ArtistView from "$lib/views/ArtistView.svelte";
+  import DownloadsView from "$lib/views/DownloadsView.svelte";
   import HomeView from "$lib/views/HomeView.svelte";
   import LibraryView from "$lib/views/LibraryView.svelte";
   import LyricsView from "$lib/views/LyricsView.svelte";
@@ -38,17 +40,28 @@
   onMount(() => {
     let unlisten: (() => void) | undefined;
     let unlistenLocal: (() => void) | undefined;
+    let unlistenDownloads: (() => void) | undefined;
+    let unlistenCommands: (() => void) | undefined;
 
     void Promise.all([
       appStore.init(),
       libraryStore.refreshOverview(),
+      downloadsStore.refresh(),
       listenLocalLibrary(() => {
         void libraryStore.refreshLocal();
       }),
+      listenDownloadUpdate((item) => {
+        downloadsStore.applyUpdate(item);
+      }),
+      listenPlayerCommand((cmd) => {
+        playerStore.handleExternalCommand(cmd);
+      }),
     ])
-      .then(([stopListener, _overview, stopLocalListener]) => {
+      .then(([stopListener, _overview, _dl, stopLocalListener, stopDlListener, stopCmdListener]) => {
         unlisten = stopListener;
         unlistenLocal = stopLocalListener;
+        unlistenDownloads = stopDlListener;
+        unlistenCommands = stopCmdListener;
         playerStore.syncWithSettings();
       })
       .finally(() => {
@@ -89,6 +102,8 @@
       window.removeEventListener("keydown", onKeyDown);
       unlisten?.();
       unlistenLocal?.();
+      unlistenDownloads?.();
+      unlistenCommands?.();
     };
   });
 </script>
@@ -115,6 +130,8 @@
           <SearchView />
         {:else if appStore.route.kind === "library"}
           <LibraryView />
+        {:else if appStore.route.kind === "downloads"}
+          <DownloadsView />
         {:else if appStore.route.kind === "playlist"}
           <PlaylistView playlistId={appStore.route.id} />
         {:else if appStore.route.kind === "album"}

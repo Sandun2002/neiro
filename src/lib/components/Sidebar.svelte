@@ -1,5 +1,6 @@
 <script lang="ts">
   import { appStore } from "$lib/stores/app.svelte";
+  import { downloadsStore } from "$lib/stores/downloads.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
   import type { NavRoute } from "$lib/types";
   import Icon, { type IconName } from "./Icon.svelte";
@@ -41,6 +42,12 @@
       icon: "folder",
       route: { kind: "library", tab: "local" },
       match: (r) => r.kind === "library" && r.tab === "local",
+    },
+    {
+      label: "Downloads",
+      icon: "download",
+      route: { kind: "downloads" },
+      match: (r) => r.kind === "downloads",
     },
     {
       label: "Settings",
@@ -107,6 +114,16 @@
           {#if item.label === "Liked Songs" && libraryStore.likedTracks.length > 0}
             <span class="ml-auto font-mono-num text-[11px] text-[var(--fg-2)]">
               {libraryStore.likedTracks.length}
+            </span>
+          {:else if item.label === "Downloads" && (downloadsStore.activeItems.length > 0 || downloadsStore.completedItems.length > 0)}
+            <span
+              class="ml-auto font-mono-num text-[11px] {downloadsStore.activeItems.length > 0
+                ? 'text-[var(--accent)]'
+                : 'text-[var(--fg-2)]'}"
+            >
+              {downloadsStore.activeItems.length > 0
+                ? `${downloadsStore.activeItems.length}↓`
+                : downloadsStore.completedItems.length}
             </span>
           {/if}
         {/if}
