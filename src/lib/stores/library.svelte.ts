@@ -12,6 +12,7 @@ class LibraryStore {
   scanningLocal = $state(false);
   activePlaylist = $state<PlaylistDetail | null>(null);
   loadingPlaylist = $state(false);
+  private pendingLikes = new Set<string>();
 
   async refreshOverview(): Promise<void> {
     const [playlists, likedIds, likedTracks, history, localFolders, localTracks] =
@@ -97,6 +98,9 @@ class LibraryStore {
   }
 
   async toggleLike(track: Track): Promise<void> {
+    if (this.pendingLikes.has(track.id)) return;
+    this.pendingLikes.add(track.id);
+
     const wasLiked = this.likedIds.has(track.id);
     const next = new Set(this.likedIds);
     if (wasLiked) {
@@ -114,6 +118,8 @@ class LibraryStore {
     } catch (err) {
       await this.refreshOverview();
       appStore.toast(`Failed to update like: ${String(err)}`, "warning");
+    } finally {
+      this.pendingLikes.delete(track.id);
     }
   }
 

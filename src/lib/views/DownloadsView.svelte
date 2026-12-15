@@ -8,6 +8,7 @@
   import { formatArtists } from "$lib/utils/format";
 
   const completedTracks = $derived(downloadsStore.completedItems.map((i) => i.track));
+  let confirmDeleteId = $state<string | null>(null);
 
   async function pickFolder() {
     const dir = await api.chooseDownloadFolder();
@@ -140,15 +141,37 @@
             <div class="flex-1 min-w-0">
               <TrackRow track={item.track} index={idx} queue={completedTracks} />
             </div>
-            <button
-              type="button"
-              onclick={() => void downloadsStore.remove(item.id, true)}
-              class="size-8 shrink-0 grid place-items-center rounded-lg text-[var(--fg-2)] hover:text-rose-400 hover:bg-white/[0.06] transition"
-              title="Remove download & delete file"
-              aria-label="Delete offline file"
-            >
-              <Icon name="trash" size={14} />
-            </button>
+            {#if confirmDeleteId === item.id}
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onclick={() => {
+                    confirmDeleteId = null;
+                    void downloadsStore.remove(item.id, true);
+                  }}
+                  class="px-2.5 h-7 rounded-lg text-[11px] font-semibold bg-rose-500 text-white hover:bg-rose-600 transition"
+                >
+                  Delete?
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (confirmDeleteId = null)}
+                  class="px-2 h-7 rounded-lg text-[11px] text-[var(--fg-2)] hover:text-[var(--fg-0)]"
+                >
+                  Cancel
+                </button>
+              </div>
+            {:else}
+              <button
+                type="button"
+                onclick={() => (confirmDeleteId = item.id)}
+                class="size-8 shrink-0 grid place-items-center rounded-lg text-[var(--fg-2)] hover:text-rose-400 hover:bg-white/[0.06] transition"
+                title="Remove download & delete file"
+                aria-label="Delete offline file"
+              >
+                <Icon name="trash" size={14} />
+              </button>
+            {/if}
           </div>
         {/each}
       </div>

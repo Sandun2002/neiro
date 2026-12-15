@@ -32,6 +32,14 @@
   let localFilter = $state("");
   let showManualPath = $state(false);
   let manualPath = $state("");
+  let confirmClearHistory = $state(false);
+  let confirmRemoveFolder = $state<string | null>(null);
+
+  $effect(() => {
+    void activeTab;
+    confirmClearHistory = false;
+    confirmRemoveFolder = null;
+  });
 
   const filteredLocalTracks = $derived(
     localFilter.trim()
@@ -279,14 +287,34 @@
         </p>
       </div>
     {:else}
-      <div class="flex justify-end mb-2">
-        <button
-          type="button"
-          onclick={() => void libraryStore.clearHistory()}
-          class="text-xs text-[var(--fg-2)] hover:text-rose-400 transition"
-        >
-          Clear history
-        </button>
+      <div class="flex justify-end items-center gap-2 mb-2">
+        {#if !confirmClearHistory}
+          <button
+            type="button"
+            onclick={() => (confirmClearHistory = true)}
+            class="text-xs text-[var(--fg-2)] hover:text-rose-400 transition"
+          >
+            Clear history
+          </button>
+        {:else}
+          <button
+            type="button"
+            onclick={() => {
+              confirmClearHistory = false;
+              void libraryStore.clearHistory();
+            }}
+            class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-rose-500 text-white hover:bg-rose-600 transition"
+          >
+            Confirm Clear
+          </button>
+          <button
+            type="button"
+            onclick={() => (confirmClearHistory = false)}
+            class="px-2 py-1 rounded-lg text-xs text-[var(--fg-2)] hover:text-[var(--fg-0)]"
+          >
+            Cancel
+          </button>
+        {/if}
       </div>
       <div class="space-y-1">
         {#each libraryStore.history as entry, idx (entry.id)}
@@ -342,15 +370,35 @@
                 <span class="font-mono-num text-[11px] text-[var(--fg-2)]">
                   ({folder.trackCount})
                 </span>
-                <button
-                  type="button"
-                  onclick={() => void libraryStore.removeLocalFolder(folder.path)}
-                  class="text-[var(--fg-2)] hover:text-rose-400 transition ml-0.5"
-                  title="Remove folder"
-                  aria-label={`Remove ${folder.path}`}
-                >
-                  <Icon name="close" size={12} />
-                </button>
+                {#if confirmRemoveFolder === folder.path}
+                  <button
+                    type="button"
+                    onclick={() => {
+                      confirmRemoveFolder = null;
+                      void libraryStore.removeLocalFolder(folder.path);
+                    }}
+                    class="px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-500 text-white hover:bg-rose-600 transition ml-0.5"
+                  >
+                    Remove?
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (confirmRemoveFolder = null)}
+                    class="px-1.5 py-0.5 rounded text-[11px] text-[var(--fg-2)] hover:text-[var(--fg-0)]"
+                  >
+                    Cancel
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    onclick={() => (confirmRemoveFolder = folder.path)}
+                    class="text-[var(--fg-2)] hover:text-rose-400 transition ml-0.5"
+                    title="Remove folder"
+                    aria-label={`Remove ${folder.path}`}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                {/if}
               </div>
             {/each}
           </div>

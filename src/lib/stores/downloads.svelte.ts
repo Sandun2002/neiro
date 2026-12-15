@@ -4,6 +4,7 @@ import { appStore } from "./app.svelte";
 
 class DownloadsStore {
   items = $state<DownloadItem[]>([]);
+  private startingIds = new Set<string>();
 
   downloadedIds = $derived(
     new Set(this.items.filter((i) => i.state === "completed").map((i) => i.id))
@@ -54,22 +55,41 @@ class DownloadsStore {
       appStore.toast("Local tracks are already stored on disk", "info");
       return;
     }
+    if (this.activeIds.has(track.id) || this.startingIds.has(track.id)) {
+      appStore.toast("Download already in progress", "info");
+      return;
+    }
+    if (this.downloadedIds.has(track.id)) {
+      appStore.toast("Already saved for offline listening", "info");
+      return;
+    }
+    this.startingIds.add(track.id);
     try {
       const started = await api.startDownload(track, format);
       this.applyUpdate(started);
       appStore.toast(`Downloading "${track.title}"...`, "info");
     } catch (err) {
       appStore.toast(`Could not start download: ${String(err)}`, "warning");
+    } finally {
+      this.startingIds.delete(track.id);
     }
   }
 
   async cancel(id: string): Promise<void> {
-    await api.cancelDownload(id);
+    try {
+      await api.cancelDownload(id);
+    } catch (err) {
+      appStore.toast(`Could not cancel download: ${String(err)}`, "warning");
+    }
   }
 
   async remove(id: string, deleteFile = false): Promise<void> {
-    await api.removeDownload(id, deleteFile);
-    this.items = this.items.filter((i) => i.id !== id);
+    try {
+      await api.removeDownload(id, deleteFile);
+      this.items = this.items.filter((i) => i.id !== id);
+    } catch (err) {
+      appStore.toast(`Could not remove download: ${String(err)}`, "warning");
+    }
   }
 }
 
