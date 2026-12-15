@@ -337,10 +337,8 @@ class PlayerStore {
       if (idx >= 0) {
         this.queueIndex = idx;
       } else {
-        this.queue = [track, ...this.queue];
-        if (this.originalQueue.length > 0 && !this.originalQueue.some((t) => t.id === track.id)) {
-          this.originalQueue = [track, ...this.originalQueue];
-        }
+        this.queue = [track];
+        this.originalQueue = [track];
         this.queueIndex = 0;
       }
     }
@@ -405,7 +403,7 @@ class PlayerStore {
       if (seq !== this.playSeq) return;
 
       if ((!newQueue || newQueue.length <= 1) && appStore.settings.autoplayRadio) {
-        void this.populateRadio(track.providerId);
+        void this.populateRadio(track.providerId, seq);
       } else {
         this.warmUpcomingTrack();
       }
@@ -420,13 +418,23 @@ class PlayerStore {
     }
   }
 
-  private async populateRadio(videoId: string): Promise<void> {
+  private async populateRadio(videoId: string, expectedSeq: number): Promise<void> {
     try {
       const radioTracks = await api.getRadio(videoId);
+      if (expectedSeq !== this.playSeq || this.currentTrack?.providerId !== videoId) {
+        return;
+      }
       const existing = new Set(this.queue.map((t) => t.id));
       const additions = radioTracks.filter((t) => !existing.has(t.id));
       if (additions.length > 0) {
         this.queue = [...this.queue, ...additions];
+        if (this.originalQueue.length > 0) {
+          const origExisting = new Set(this.originalQueue.map((t) => t.id));
+          const origAdditions = additions.filter((t) => !origExisting.has(t.id));
+          if (origAdditions.length > 0) {
+            this.originalQueue = [...this.originalQueue, ...origAdditions];
+          }
+        }
         this.warmUpcomingTrack();
         this.scheduleQueueSave();
       }
