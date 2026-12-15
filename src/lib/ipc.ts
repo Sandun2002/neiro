@@ -31,6 +31,8 @@ import {
   type YtmAccountStatus,
 } from "$lib/types";
 
+declare const __APP_VERSION__: string | undefined;
+
 declare global {
   interface Window {
     __TAURI_INTERNALS__?: unknown;
@@ -57,7 +59,7 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
     case "app_get_info":
       return {
         name: "Neiro",
-        version: "0.1.7",
+        version: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "0.1.7",
         platform: "browser-preview",
         micaSupported: false,
         cpuThreads: navigator.hardwareConcurrency || 8,

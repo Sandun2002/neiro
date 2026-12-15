@@ -10,6 +10,10 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:version": "node --test scripts/bump-version.test.mjs",
+    "version:preview": "node scripts/bump-version.mjs --dry-run --changelog",
+    "version:bump": "node scripts/bump-version.mjs",
+    "version:release": "node scripts/bump-version.mjs --commit --tag",
     "build:installer": "tauri build --bundles nsis",
     "tauri": "tauri"
   },
