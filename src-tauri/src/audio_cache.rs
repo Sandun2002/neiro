@@ -115,7 +115,14 @@ impl DiskAudioCache {
                     if let Ok(mut disk_meta) = serde_json::from_str::<CachedTrackMeta>(&raw) {
                         disk_meta.last_accessed_ms = now;
                         if let Ok(updated) = serde_json::to_string(&disk_meta) {
-                            let _ = fs::write(&meta_path, updated);
+                            let touch_tmp = meta_path.with_extension("json.touch.tmp");
+                            if fs::write(&touch_tmp, updated).is_ok() {
+                                if fs::rename(&touch_tmp, &meta_path).is_err() {
+                                    let _ = fs::remove_file(&touch_tmp);
+                                }
+                            } else {
+                                let _ = fs::remove_file(&touch_tmp);
+                            }
                         }
                     }
                 }
@@ -148,6 +155,7 @@ impl DiskAudioCache {
             let _ = fs::create_dir_all(&*dir);
 
             let tmp_path = dir.join(format!("{id}.tmp"));
+            let meta_tmp_path = dir.join(format!("{id}.json.tmp"));
             let audio_path = Self::audio_path_in(&dir, &id);
             let meta_path = Self::meta_path_in(&dir, &id);
 
@@ -162,8 +170,21 @@ impl DiskAudioCache {
 
             meta.size = data.len() as u64;
             meta.last_accessed_ms = Utc::now().timestamp_millis();
-            if let Ok(json_str) = serde_json::to_string(&meta) {
-                let _ = fs::write(&meta_path, json_str);
+            let meta_ok = serde_json::to_string(&meta)
+                .ok()
+                .and_then(|json_str| {
+                    use std::io::Write;
+                    let mut file = fs::File::create(&meta_tmp_path).ok()?;
+                    file.write_all(json_str.as_bytes()).ok()?;
+                    file.sync_all().ok()?;
+                    drop(file);
+                    fs::rename(&meta_tmp_path, &meta_path).ok()
+                })
+                .is_some();
+            if !meta_ok {
+                let _ = fs::remove_file(&meta_tmp_path);
+                let _ = fs::remove_file(&audio_path);
+                return;
             }
 
             Self::enforce_cap_sync(&dir, max_mb);
@@ -269,8 +290,9 @@ impl DiskAudioCache {
 
         if cap_bytes == 0 {
             for (stem, _, _) in items {
-                let _ = fs::remove_file(dir.join(format!("{stem}.audio")));
-                let _ = fs::remove_file(dir.join(format!("{stem}.json")));
+                if fs::remove_file(dir.join(format!("{stem}.audio"))).is_ok() {
+                    let _ = fs::remove_file(dir.join(format!("{stem}.json")));
+                }
             }
             return;
         }
@@ -285,9 +307,10 @@ impl DiskAudioCache {
             if total_bytes <= cap_bytes {
                 break;
             }
-            let _ = fs::remove_file(dir.join(format!("{stem}.audio")));
-            let _ = fs::remove_file(dir.join(format!("{stem}.json")));
-            total_bytes = total_bytes.saturating_sub(size);
+            if fs::remove_file(dir.join(format!("{stem}.audio"))).is_ok() {
+                let _ = fs::remove_file(dir.join(format!("{stem}.json")));
+                total_bytes = total_bytes.saturating_sub(size);
+            }
         }
     }
 }

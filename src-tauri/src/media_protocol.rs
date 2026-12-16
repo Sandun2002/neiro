@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ pub struct TrackBufferState {
 pub struct TrackBuffer {
     pub inner: RwLock<TrackBufferState>,
     pub notify: Notify,
+    pub cancelled: AtomicBool,
 }
 
 impl TrackBuffer {
@@ -48,6 +50,7 @@ impl TrackBuffer {
                 downloading: false,
             }),
             notify: Notify::new(),
+            cancelled: AtomicBool::new(false),
         }
     }
 }
@@ -55,46 +58,89 @@ impl TrackBuffer {
 #[derive(Default)]
 pub struct AudioBufferCache {
     entries: RwLock<(HashMap<String, Arc<TrackBuffer>>, VecDeque<String>)>,
+    retry_tokens: RwLock<HashMap<String, String>>,
 }
 
 impl AudioBufferCache {
-    pub async fn get_or_create(&self, video_id: &str, mime: &str) -> Arc<TrackBuffer> {
+    pub async fn get_or_create(&self, key: &str, mime: &str) -> Arc<TrackBuffer> {
         {
             let guard = self.entries.read().await;
-            if let Some(buf) = guard.0.get(video_id) {
+            if let Some(buf) = guard.0.get(key) {
                 return Arc::clone(buf);
             }
         }
         let mut guard = self.entries.write().await;
-        if let Some(buf) = guard.0.get(video_id) {
+        if let Some(buf) = guard.0.get(key) {
             return Arc::clone(buf);
         }
         while guard.1.len() >= MAX_CACHED_TRACKS {
             if let Some(oldest) = guard.1.pop_front() {
-                guard.0.remove(&oldest);
+                if let Some(evicted) = guard.0.remove(&oldest) {
+                    evicted.cancelled.store(true, Ordering::Relaxed);
+                    evicted.notify.notify_waiters();
+                }
             }
         }
         let buf = Arc::new(TrackBuffer::new(mime.to_string()));
-        guard.0.insert(video_id.to_string(), Arc::clone(&buf));
-        guard.1.push_back(video_id.to_string());
+        guard.0.insert(key.to_string(), Arc::clone(&buf));
+        guard.1.push_back(key.to_string());
         buf
     }
 
-    pub async fn get(&self, video_id: &str) -> Option<Arc<TrackBuffer>> {
+    pub async fn get(&self, key: &str) -> Option<Arc<TrackBuffer>> {
         let guard = self.entries.read().await;
-        guard.0.get(video_id).map(Arc::clone)
+        guard.0.get(key).map(Arc::clone)
     }
 
-    pub async fn remove(&self, video_id: &str) {
+    pub async fn remove(&self, key: &str) {
         let mut guard = self.entries.write().await;
-        guard.0.remove(video_id);
-        guard.1.retain(|k| k != video_id);
+        if let Some(removed) = guard.0.remove(key) {
+            removed.cancelled.store(true, Ordering::Relaxed);
+            removed.notify.notify_waiters();
+        }
+        guard.1.retain(|k| k != key);
+    }
+
+    pub async fn remove_video(&self, video_id: &str) {
+        let prefix = format!("{video_id}:");
+        let mut guard = self.entries.write().await;
+        let keys: Vec<String> = guard
+            .0
+            .keys()
+            .filter(|k| *k == video_id || k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in &keys {
+            if let Some(removed) = guard.0.remove(key) {
+                removed.cancelled.store(true, Ordering::Relaxed);
+                removed.notify.notify_waiters();
+            }
+        }
+        guard.1.retain(|k| k != video_id && !k.starts_with(&prefix));
+    }
+
+    pub async fn claim_retry_token(&self, video_id: &str, token: &str) -> bool {
+        let mut guard = self.retry_tokens.write().await;
+        if guard.get(video_id).map(String::as_str) == Some(token) {
+            return false;
+        }
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(video_id.to_string(), token.to_string());
+        true
     }
 
     pub async fn clear(&self) {
         let mut guard = self.entries.write().await;
+        for buf in guard.0.values() {
+            buf.cancelled.store(true, Ordering::Relaxed);
+            buf.notify.notify_waiters();
+        }
         guard.0.clear();
         guard.1.clear();
+        drop(guard);
+        self.retry_tokens.write().await.clear();
     }
 }
 
@@ -156,6 +202,20 @@ pub fn handle_media_request_async(
 }
 
 async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let is_head = request.method() == Method::HEAD;
+    let resp = dispatch_media_request_inner(app, request).await;
+    if is_head {
+        let (parts, _) = resp.into_parts();
+        Response::from_parts(parts, Vec::new())
+    } else {
+        resp
+    }
+}
+
+async fn dispatch_media_request_inner(
+    app: &AppHandle,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let cors_origin = allowed_origin(
         request
             .headers()
@@ -225,19 +285,34 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
     }
 
     if kind == "stream" {
-        let is_retry = url::Url::parse(&uri)
-            .ok()
-            .and_then(|p| p.query().map(|q| q.contains("retry=")))
-            .unwrap_or(false);
-        if is_retry {
-            if let Some(cache) = app.try_state::<AudioBufferCache>() {
-                cache.remove(&id).await;
-            }
-            if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
-                disk_cache.remove(&id).await;
-            }
-            if let Some(ytm) = app.try_state::<YtMusicService>() {
-                ytm.invalidate_stream(&id).await;
+        let retry_token = url::Url::parse(&uri).ok().and_then(|p| {
+            p.query_pairs()
+                .find(|(k, _)| k == "retry")
+                .map(|(_, v)| v.into_owned())
+                .filter(|v| !v.is_empty())
+        });
+        if let Some(tok) = retry_token {
+            let req_start = match range_header.as_deref() {
+                None => Some(0),
+                Some(h) => parse_requested_range(Some(h)).map(|(s, _)| s),
+            };
+            if req_start == Some(0) {
+                let should_invalidate = if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                    cache.claim_retry_token(&id, &tok).await
+                } else {
+                    true
+                };
+                if should_invalidate {
+                    if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                        cache.remove_video(&id).await;
+                    }
+                    if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
+                        disk_cache.remove(&id).await;
+                    }
+                    if let Some(ytm) = app.try_state::<YtMusicService>() {
+                        ytm.invalidate_stream(&id).await;
+                    }
+                }
             }
         }
         return serve_remote_stream(app, &id, range_header.as_deref(), cors_origin).await;
@@ -361,48 +436,78 @@ async fn serve_remote_stream(
         );
     };
 
-    let (req_start, req_end_opt) = parse_requested_range(range_header);
+    let buffer_key = format!("{video_id}:{}:{expect_premium}", settings.ytm_audio_quality);
 
     // 1. Fast path: serve directly from progressive RAM buffer if requested start is buffered.
-    if let Some(buf) = buffer_cache.get(video_id).await {
+    if let Some(buf) = buffer_cache.get(&buffer_key).await {
         let mut need_bg = false;
         let mut wait_for_bg = false;
+        let resolved_range;
         {
             let mut state = buf.inner.write().await;
-            let buffered_len = state.data.len() as u64;
-            if state.complete || buffered_len > req_start {
-                let slice_resp = build_buffered_response(
-                    &state,
-                    req_start,
-                    req_end_opt,
-                    range_header.is_some(),
-                    cors_origin,
-                );
-                if !state.complete && !state.downloading {
+            let known_total = state
+                .total_size
+                .or_else(|| state.complete.then_some(state.data.len() as u64));
+            resolved_range = match range_header {
+                None => Some((0, None)),
+                Some(hdr) => parse_requested_range(Some(hdr)).or_else(|| {
+                    known_total.and_then(|total| parse_range(hdr, total).map(|(s, e)| (s, Some(e))))
+                }),
+            };
+            if let Some((req_start, req_end_opt)) = resolved_range {
+                let buffered_len = state.data.len() as u64;
+                if state.complete || buffered_len > req_start {
+                    let slice_resp = build_buffered_response(
+                        &state,
+                        req_start,
+                        req_end_opt,
+                        range_header.is_some(),
+                        cors_origin,
+                    );
+                    if !state.complete && !state.downloading && !state.failed {
+                        state.downloading = true;
+                        need_bg = true;
+                    }
+                    drop(state);
+                    if need_bg {
+                        spawn_background_fill(
+                            app.clone(),
+                            video_id.to_string(),
+                            buffer_key.clone(),
+                            Arc::clone(&buf),
+                        );
+                    }
+                    return slice_resp;
+                }
+                if state.failed && !state.downloading && buffered_len > 0 {
                     state.failed = false;
+                    state.downloading = true;
                     need_bg = true;
+                    wait_for_bg = true;
+                } else if state.downloading && req_start <= buffered_len.saturating_add(1024 * 1024)
+                {
+                    wait_for_bg = true;
                 }
-                drop(state);
-                if need_bg {
-                    spawn_background_fill(app.clone(), video_id.to_string(), Arc::clone(&buf));
-                }
-                return slice_resp;
             }
-            if state.failed && !state.downloading && buffered_len > 0 {
-                state.failed = false;
-                need_bg = true;
-                wait_for_bg = true;
-            } else if state.downloading && req_start <= buffered_len.saturating_add(1024 * 1024) {
-                wait_for_bg = true;
-            }
+        }
+        if resolved_range.is_none() && range_header.is_some() {
+            return range_not_satisfiable_response(None, cors_origin);
         }
         if need_bg {
-            spawn_background_fill(app.clone(), video_id.to_string(), Arc::clone(&buf));
+            spawn_background_fill(
+                app.clone(),
+                video_id.to_string(),
+                buffer_key.clone(),
+                Arc::clone(&buf),
+            );
         }
 
-        if wait_for_bg {
+        if let Some((req_start, req_end_opt)) = resolved_range.filter(|_| wait_for_bg) {
             let deadline = tokio::time::Instant::now() + Duration::from_millis(8_000);
             loop {
+                let notified = buf.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 {
                     let state = buf.inner.read().await;
                     if state.complete || (state.data.len() as u64) > req_start {
@@ -414,7 +519,7 @@ async fn serve_remote_stream(
                             cors_origin,
                         );
                     }
-                    if !state.downloading || state.failed {
+                    if !state.downloading || state.failed || buf.cancelled.load(Ordering::Relaxed) {
                         break;
                     }
                 }
@@ -422,15 +527,16 @@ async fn serve_remote_stream(
                 if remaining.is_zero() {
                     break;
                 }
-                if tokio::time::timeout(remaining, buf.notify.notified())
-                    .await
-                    .is_err()
-                {
+                if tokio::time::timeout(remaining, notified).await.is_err() {
                     break;
                 }
             }
         }
     }
+
+    let Some((req_start, req_end_opt)) = parse_requested_range(range_header) else {
+        return range_not_satisfiable_response(None, cors_origin);
+    };
 
     let mut info = match ytm.resolve_stream(video_id, &settings, &db).await {
         Ok(s) => s,
@@ -441,7 +547,7 @@ async fn serve_remote_stream(
 
     // 2. Cold start at byte 0: fetch initial 256 KiB chunk with 3x retry, cache, and spawn bg pre-buffer.
     if req_start == 0 {
-        let buf = buffer_cache.get_or_create(video_id, &info.mime).await;
+        let buf = buffer_cache.get_or_create(&buffer_key, &info.mime).await;
         let initial_end = req_end_opt
             .map(|e| e.min(INITIAL_CHUNK_BYTES.saturating_sub(1)))
             .unwrap_or(INITIAL_CHUNK_BYTES - 1);
@@ -525,7 +631,13 @@ async fn serve_remote_stream(
                 state.complete = is_complete;
                 state.failed = false;
             }
-            let should_spawn_bg = !state.complete && !state.downloading;
+            let should_spawn_bg = if !state.complete && !state.downloading {
+                state.downloading = true;
+                state.failed = false;
+                true
+            } else {
+                false
+            };
             let disk_commit = if state.complete && settings.audio_cache_max_mb > 0 {
                 Some((state.data.clone(), state.mime.clone()))
             } else {
@@ -534,7 +646,12 @@ async fn serve_remote_stream(
             drop(state);
             buf.notify.notify_waiters();
             if should_spawn_bg {
-                spawn_background_fill(app.clone(), video_id.to_string(), Arc::clone(&buf));
+                spawn_background_fill(
+                    app.clone(),
+                    video_id.to_string(),
+                    buffer_key.clone(),
+                    Arc::clone(&buf),
+                );
             }
             if let Some((full_bytes, mime)) = disk_commit {
                 commit_buffer_to_disk(
@@ -543,7 +660,7 @@ async fn serve_remote_stream(
                     mime,
                     full_bytes,
                     settings.ytm_audio_quality.clone(),
-                    expect_premium,
+                    info.resolved_with_account,
                     settings.audio_cache_max_mb,
                 );
             }
@@ -572,7 +689,9 @@ async fn serve_remote_stream(
     }
 
     // 3. Far-ahead seek beyond current RAM buffer: fetch directly with resilient retry.
-    let upstream_range = compute_upstream_range(range_header);
+    let Some(upstream_range) = compute_upstream_range(range_header) else {
+        return range_not_satisfiable_response(None, cors_origin);
+    };
     let resp = match fetch_range_resilient(
         &ytm,
         &db,
@@ -700,18 +819,14 @@ fn build_buffered_response(
         .unwrap_or_default()
 }
 
-fn spawn_background_fill(app: AppHandle, video_id: String, buf: Arc<TrackBuffer>) {
+fn spawn_background_fill(
+    app: AppHandle,
+    video_id: String,
+    buffer_key: String,
+    buf: Arc<TrackBuffer>,
+) {
     tauri::async_runtime::spawn(async move {
-        {
-            let mut state = buf.inner.write().await;
-            if state.complete || state.downloading {
-                return;
-            }
-            state.downloading = true;
-            state.failed = false;
-        }
-
-        let result = fill_remaining_buffer(&app, &video_id, &buf).await;
+        let result = fill_remaining_buffer(&app, &video_id, &buffer_key, &buf).await;
         {
             let mut state = buf.inner.write().await;
             state.downloading = false;
@@ -723,9 +838,42 @@ fn spawn_background_fill(app: AppHandle, video_id: String, buf: Arc<TrackBuffer>
     });
 }
 
+async fn finalize_completed_buffer(
+    app: &AppHandle,
+    buf: &TrackBuffer,
+    info: &StreamInfo,
+    settings: &AppSettings,
+) {
+    let disk_commit = {
+        let mut state = buf.inner.write().await;
+        if state.total_size.is_none() {
+            state.total_size = Some(state.data.len() as u64);
+        }
+        state.complete = true;
+        if !buf.cancelled.load(Ordering::Relaxed) && settings.audio_cache_max_mb > 0 {
+            Some((state.data.clone(), state.mime.clone()))
+        } else {
+            None
+        }
+    };
+    buf.notify.notify_waiters();
+    if let Some((full_bytes, mime)) = disk_commit {
+        commit_buffer_to_disk(
+            app.clone(),
+            info.clone(),
+            mime,
+            full_bytes,
+            settings.ytm_audio_quality.clone(),
+            info.resolved_with_account,
+            settings.audio_cache_max_mb,
+        );
+    }
+}
+
 async fn fill_remaining_buffer(
     app: &AppHandle,
     video_id: &str,
+    buffer_key: &str,
     buf: &Arc<TrackBuffer>,
 ) -> Result<(), String> {
     let db = app
@@ -735,14 +883,15 @@ async fn fill_remaining_buffer(
         .try_state::<YtMusicService>()
         .ok_or_else(|| "ytmusic unavailable".to_string())?;
     let settings = db.get_settings().map_err(|e| e.to_string())?;
-    let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = expects_premium_stream(&settings, &account);
     let mut info = ytm
         .resolve_stream(video_id, &settings, &db)
         .await
         .map_err(|e| e.to_string())?;
 
     loop {
+        if buf.cancelled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let (offset, total_opt) = {
             let state = buf.inner.read().await;
             if state.complete {
@@ -753,8 +902,7 @@ async fn fill_remaining_buffer(
 
         if let Some(total) = total_opt {
             if offset >= total {
-                let mut state = buf.inner.write().await;
-                state.complete = true;
+                finalize_completed_buffer(app, buf, &info, &settings).await;
                 return Ok(());
             }
         }
@@ -767,11 +915,18 @@ async fn fill_remaining_buffer(
 
         let mut chunk_bytes: Option<(Vec<u8>, Option<u64>, bool)> = None;
         let mut last_err = String::new();
+        let mut format_mismatch = false;
 
         for attempt in 0..8u32 {
+            if buf.cancelled.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             if attempt > 0 {
                 let delay_ms = (300u64 << (attempt - 1)).min(4_000);
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if buf.cancelled.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
             }
             let resp = match fetch_range_resilient(
                 &ytm,
@@ -786,6 +941,11 @@ async fn fill_remaining_buffer(
             {
                 Ok(r) => r,
                 Err(e) => {
+                    if e.contains("stream format changed") {
+                        last_err = e;
+                        format_mismatch = true;
+                        break;
+                    }
                     last_err = e;
                     continue;
                 }
@@ -793,10 +953,7 @@ async fn fill_remaining_buffer(
 
             let status = resp.status();
             if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-                let mut state = buf.inner.write().await;
-                state.total_size = Some(state.data.len() as u64);
-                state.complete = true;
-                buf.notify.notify_waiters();
+                finalize_completed_buffer(app, buf, &info, &settings).await;
                 return Ok(());
             }
             if !status.is_success() {
@@ -809,6 +966,13 @@ async fn fill_remaining_buffer(
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(parse_content_range_total_size);
+            if let (Some(existing), Some(new_total)) = (total_opt, parsed_total) {
+                if existing != new_total {
+                    last_err = "stream total size changed during refresh".to_string();
+                    format_mismatch = true;
+                    break;
+                }
+            }
             let chunk_ctype = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -833,19 +997,23 @@ async fn fill_remaining_buffer(
             }
         }
 
+        if format_mismatch {
+            if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                cache.remove(buffer_key).await;
+            }
+            return Err(last_err);
+        }
+
         let Some((bytes, parsed_total, is_200)) = chunk_bytes else {
             return Err(last_err);
         };
 
         if bytes.is_empty() {
-            let mut state = buf.inner.write().await;
-            state.total_size = Some(state.data.len() as u64);
-            state.complete = true;
-            buf.notify.notify_waiters();
+            finalize_completed_buffer(app, buf, &info, &settings).await;
             return Ok(());
         }
 
-        let disk_commit = {
+        let is_now_complete = {
             let mut state = buf.inner.write().await;
             if is_200 {
                 if (bytes.len() as u64) >= (state.data.len() as u64) {
@@ -867,25 +1035,13 @@ async fn fill_remaining_buffer(
                     state.complete = true;
                 }
             }
-            if state.complete && settings.audio_cache_max_mb > 0 {
-                Some((state.data.clone(), state.mime.clone()))
-            } else {
-                None
-            }
+            state.complete
         };
-        buf.notify.notify_waiters();
-        if let Some((full_bytes, mime)) = disk_commit {
-            commit_buffer_to_disk(
-                app.clone(),
-                info.clone(),
-                mime,
-                full_bytes,
-                settings.ytm_audio_quality.clone(),
-                expect_premium,
-                settings.audio_cache_max_mb,
-            );
+        if is_now_complete {
+            finalize_completed_buffer(app, buf, &info, &settings).await;
             return Ok(());
         }
+        buf.notify.notify_waiters();
     }
 }
 
@@ -933,6 +1089,9 @@ async fn fetch_range_resilient(
     {
         ytm.invalidate_stream(video_id).await;
         if let Ok(fresh) = ytm.resolve_stream(video_id, settings, db).await {
+            if fresh.format_id != info.format_id || fresh.mime != info.mime {
+                return Err("stream format changed during refresh".to_string());
+            }
             *info = fresh;
             if let Ok(r) = fetch_upstream_range(ytm, info, range, false).await {
                 resp = r;
@@ -963,23 +1122,29 @@ fn is_valid_audio_payload(content_type: &str, bytes: &[u8]) -> bool {
     true
 }
 
-fn parse_requested_range(range_header: Option<&str>) -> (u64, Option<u64>) {
+fn parse_requested_range(range_header: Option<&str>) -> Option<(u64, Option<u64>)> {
     let Some(hdr) = range_header else {
-        return (0, None);
+        return Some((0, None));
     };
-    let Some(spec) = hdr.strip_prefix("bytes=") else {
-        return (0, None);
-    };
-    let Some((a, b)) = spec.split_once('-') else {
-        return (0, None);
-    };
-    let start = a.trim().parse::<u64>().unwrap_or(0);
-    let end = if b.trim().is_empty() {
+    let spec = hdr.trim().strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() {
+        // Suffix ranges (bytes=-N) require a known total size.
+        return None;
+    }
+    let start = a.parse::<u64>().ok()?;
+    let end = if b.is_empty() {
         None
     } else {
-        b.trim().parse::<u64>().ok().filter(|&e| e >= start)
+        let parsed_end = b.parse::<u64>().ok()?;
+        if parsed_end < start {
+            return None;
+        }
+        Some(parsed_end)
     };
-    (start, end)
+    Some((start, end))
 }
 
 fn parse_content_range_total_size(header_val: &str) -> Option<u64> {
@@ -1016,27 +1181,45 @@ async fn fetch_upstream_range(
     req.send().await
 }
 
-fn compute_upstream_range(range_header: Option<&str>) -> String {
+fn compute_upstream_range(range_header: Option<&str>) -> Option<String> {
     let Some(hdr) = range_header else {
-        return format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
+        return Some(format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1));
     };
-    let Some(spec) = hdr.strip_prefix("bytes=") else {
-        return format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
-    };
-    let Some((a, b)) = spec.split_once('-') else {
-        return format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
-    };
-    let start = a.trim().parse::<u64>().unwrap_or(0);
-    if b.trim().is_empty() {
-        return format!("bytes={}-{}", start, start + INITIAL_CHUNK_BYTES - 1);
+    let spec = hdr.trim().strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    let a = a.trim();
+    let b = b.trim();
+    if a.is_empty() {
+        return None;
     }
-    if let Ok(end) = b.trim().parse::<u64>() {
-        let capped_end = end.min(start.saturating_add(MAX_CHUNK_BYTES - 1));
-        if capped_end >= start {
-            return format!("bytes={}-{}", start, capped_end);
-        }
+    let start = a.parse::<u64>().ok()?;
+    if b.is_empty() {
+        return Some(format!(
+            "bytes={}-{}",
+            start,
+            start.saturating_add(INITIAL_CHUNK_BYTES - 1)
+        ));
     }
-    format!("bytes={}-{}", start, start + INITIAL_CHUNK_BYTES - 1)
+    let end = b.parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
+    let capped_end = end.min(start.saturating_add(MAX_CHUNK_BYTES - 1));
+    Some(format!("bytes={}-{}", start, capped_end))
+}
+
+fn range_not_satisfiable_response(size: Option<u64>, cors_origin: &str) -> Response<Vec<u8>> {
+    let content_range = match size {
+        Some(s) => format!("bytes */{s}"),
+        None => "bytes */*".to_string(),
+    };
+    Response::builder()
+        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_RANGE, content_range)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+        .body(br#"{"error":"range not satisfiable"}"#.to_vec())
+        .unwrap_or_default()
 }
 
 fn commit_buffer_to_disk(
@@ -1096,7 +1279,8 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
     let Some(buffer_cache) = app.try_state::<AudioBufferCache>() else {
         return;
     };
-    if let Some(existing) = buffer_cache.get(video_id).await {
+    let buffer_key = format!("{video_id}:{}:{expect_premium}", settings.ytm_audio_quality);
+    if let Some(existing) = buffer_cache.get(&buffer_key).await {
         let st = existing.inner.read().await;
         if !st.data.is_empty() || st.downloading {
             return;
@@ -1105,7 +1289,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
     let Ok(mut info) = ytm.resolve_stream(video_id, &settings, &db).await else {
         return;
     };
-    let buf = buffer_cache.get_or_create(video_id, &info.mime).await;
+    let buf = buffer_cache.get_or_create(&buffer_key, &info.mime).await;
     let range_str = format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
     let Ok(resp) =
         fetch_range_resilient(&ytm, &db, &settings, video_id, &mut info, &range_str, 2).await
@@ -1151,19 +1335,30 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             state.complete = is_complete;
             state.failed = false;
         }
-        !state.complete && !state.downloading
+        if !state.complete && !state.downloading {
+            state.downloading = true;
+            state.failed = false;
+            true
+        } else {
+            false
+        }
     };
     buf.notify.notify_waiters();
     if should_spawn_bg {
-        spawn_background_fill(app.clone(), video_id.to_string(), Arc::clone(&buf));
+        spawn_background_fill(
+            app.clone(),
+            video_id.to_string(),
+            buffer_key,
+            Arc::clone(&buf),
+        );
     } else if is_complete && settings.audio_cache_max_mb > 0 {
         commit_buffer_to_disk(
             app.clone(),
-            info,
+            info.clone(),
             content_type,
             bytes,
             settings.ytm_audio_quality.clone(),
-            expect_premium,
+            info.resolved_with_account,
             settings.audio_cache_max_mb,
         );
     }
@@ -1230,7 +1425,10 @@ fn serve_file_with_range_blocking(
 
     let mime = mime_override.unwrap_or_else(|| guess_mime(path));
 
-    if let Some((start, end)) = range_header.and_then(|h| parse_range(h, size)) {
+    if let Some(hdr) = range_header {
+        let Some((start, end)) = parse_range(hdr, size) else {
+            return range_not_satisfiable_response(Some(size), cors_origin);
+        };
         let capped_end = end.min(start.saturating_add(MAX_CHUNK_BYTES - 1));
         let len = (capped_end - start + 1) as usize;
         let mut buf = vec![0u8; len];
@@ -1332,8 +1530,10 @@ fn parse_range(header: &str, size: u64) -> Option<(u64, u64)> {
     if size == 0 {
         return None;
     }
-    let spec = header.strip_prefix("bytes=")?;
+    let spec = header.trim().strip_prefix("bytes=")?;
     let (a, b) = spec.split_once('-')?;
+    let a = a.trim();
+    let b = b.trim();
     if a.is_empty() && b.is_empty() {
         return None;
     }

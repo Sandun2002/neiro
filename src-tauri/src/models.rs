@@ -370,6 +370,7 @@ pub struct StreamInfo {
     pub codec: Option<String>,
     pub format_id: Option<String>,
     pub is_premium_stream: bool,
+    pub resolved_with_account: bool,
     pub duration_ms: Option<i64>,
     pub expires_at_ms: i64,
     pub issued_at_ms: i64,

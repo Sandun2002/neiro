@@ -38,8 +38,21 @@ impl StreamCache {
     }
 
     pub async fn put(&self, key: String, info: StreamInfo) {
+        let now = Utc::now().timestamp_millis();
         let mut guard = self.entries.write().await;
+        guard.retain(|_, v| v.expires_at_ms > now + 600_000);
         guard.insert(key, info);
+        while guard.len() > 128 {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at_ms)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
     }
 
     pub async fn invalidate_video(&self, video_id: &str) {
@@ -81,11 +94,18 @@ pub async fn resolve_stream(
     if let Some(hit) = cache.get(&cache_key).await {
         return Ok(hit);
     }
+    if with_account && quality != "best_premium" {
+        let anon_key = format!("{video_id}:{quality}:false");
+        if let Some(hit) = cache.get(&anon_key).await {
+            return Ok(hit);
+        }
+    }
 
     // Fast native tier (~200ms) for anonymous or non-premium requests
     if !with_account || quality != "best_premium" {
         if let Ok(info) = try_native_android_vr(http, video_id, quality).await {
-            cache.put(cache_key, info.clone()).await;
+            let store_key = format!("{video_id}:{quality}:false");
+            cache.put(store_key, info.clone()).await;
             return Ok(info);
         }
     }
@@ -93,12 +113,18 @@ pub async fn resolve_stream(
     // Primary Premium / resilient tier via on-demand yt-dlp (exits immediately)
     match resolve_via_ytdlp(video_id, quality, cookies, with_account).await {
         Ok(info) => {
-            cache.put(cache_key, info.clone()).await;
+            let store_key = if info.resolved_with_account {
+                format!("{video_id}:{quality}:true")
+            } else {
+                format!("{video_id}:{quality}:false")
+            };
+            cache.put(store_key, info.clone()).await;
             Ok(info)
         }
         Err(ytdlp_err) => {
             if let Ok(info) = try_native_android_vr(http, video_id, quality).await {
-                cache.put(cache_key, info.clone()).await;
+                let store_key = format!("{video_id}:{quality}:false");
+                cache.put(store_key, info.clone()).await;
                 return Ok(info);
             }
             Err(ytdlp_err)
@@ -244,6 +270,7 @@ async fn try_native_android_vr(
         codec,
         format_id,
         is_premium_stream: false,
+        resolved_with_account: false,
         duration_ms,
         expires_at_ms,
         issued_at_ms: now,
@@ -467,6 +494,7 @@ async fn run_ytdlp(
         codec,
         format_id,
         is_premium_stream,
+        resolved_with_account: cookie_path.is_some(),
         duration_ms,
         expires_at_ms,
         issued_at_ms: now,
