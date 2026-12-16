@@ -24,14 +24,14 @@ pub fn protect_secret(plaintext: &[u8]) -> AppResult<Vec<u8>> {
             CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
         };
 
+        if plaintext.is_empty() {
+            return Ok(DPAPI_PREFIX.as_bytes().to_vec());
+        }
+
         let mut in_blob = CRYPT_INTEGER_BLOB {
             cbData: u32::try_from(plaintext.len())
                 .map_err(|_| AppError::InvalidInput("secret too large for DPAPI".into()))?,
-            pbData: if plaintext.is_empty() {
-                null_mut()
-            } else {
-                plaintext.as_ptr() as *mut u8
-            },
+            pbData: plaintext.as_ptr() as *mut u8,
         };
         let mut out_blob = CRYPT_INTEGER_BLOB {
             cbData: 0,
@@ -96,9 +96,15 @@ pub fn unprotect_secret(blob: &[u8]) -> AppResult<Vec<u8>> {
         let raw_b64 = blob
             .strip_prefix(DPAPI_PREFIX.as_bytes())
             .ok_or_else(|| AppError::InvalidInput("missing dpapi:v1: prefix".into()))?;
+        if raw_b64.is_empty() {
+            return Ok(Vec::new());
+        }
         let encrypted = base64::engine::general_purpose::STANDARD
             .decode(raw_b64)
             .map_err(|e| AppError::Internal(format!("invalid DPAPI base64 payload: {e}")))?;
+        if encrypted.is_empty() {
+            return Ok(Vec::new());
+        }
 
         let mut in_blob = CRYPT_INTEGER_BLOB {
             cbData: u32::try_from(encrypted.len())
@@ -522,5 +528,64 @@ mod tests {
         }
         let restored = unprotect_secret(&protected).expect("unprotect secret");
         assert_eq!(restored, payload);
+    }
+
+    #[test]
+    fn empty_secret_round_trip_without_ub() {
+        let protected = protect_secret(&[]).expect("protect empty");
+        let restored = unprotect_secret(&protected).expect("unprotect empty");
+        assert!(restored.is_empty());
+    }
+
+    #[test]
+    fn normalizes_youtube_cookies_and_aligns_headers() {
+        let now = Utc::now().timestamp();
+        let cookies = vec![
+            YtmCookie {
+                name: "SAPISID".into(),
+                value: "expired_val".into(),
+                domain: ".youtube.com".into(),
+                path: "/".into(),
+                secure: true,
+                expires: Some(now - 3600),
+            },
+            YtmCookie {
+                name: "SAPISID".into(),
+                value: "youtube_root_val".into(),
+                domain: ".youtube.com".into(),
+                path: "/".into(),
+                secure: true,
+                expires: Some(now + 3600),
+            },
+            YtmCookie {
+                name: "SAPISID".into(),
+                value: "music_yt_val".into(),
+                domain: "music.youtube.com".into(),
+                path: "/".into(),
+                secure: true,
+                expires: Some(now + 3600),
+            },
+            YtmCookie {
+                name: "NID".into(),
+                value: "google_only".into(),
+                domain: ".google.com".into(),
+                path: "/".into(),
+                secure: true,
+                expires: None,
+            },
+        ];
+
+        let normalized = normalize_youtube_cookies(&cookies);
+        assert_eq!(normalized.len(), 1);
+        assert_eq!(normalized[0].name, "SAPISID");
+        assert_eq!(normalized[0].value, "music_yt_val");
+
+        let hdr = cookie_header(&cookies);
+        assert_eq!(hdr, "SAPISID=music_yt_val");
+
+        let auth = compute_sapisidhash(&cookies, ORIGIN).expect("sapisidhash");
+        let expected_part = auth.strip_prefix("SAPISIDHASH ").expect("prefix");
+        let (ts_str, digest) = expected_part.split_once('_').expect("ts_digest");
+        assert_eq!(digest, sha1_hex(&format!("{ts_str} music_yt_val {ORIGIN}")));
     }
 }

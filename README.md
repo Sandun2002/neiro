@@ -18,7 +18,7 @@ Ultra-lightweight modern desktop music player built with **Tauri v2 (Rust)**, **
   - Offline downloads manager (`src-tauri/src/downloads/`) with live progress, cancellation, optional `ffmpeg` transcoding (`original`, `m4a`, `mp3`), and offline-first playback.
   - Windows SMTC media controls (`navigator.mediaSession`) and optional Discord Rich Presence (`discord-rich-presence`).
 
-## Measured Footprint Benchmarks (Windows 11 x64)
+## Measured Footprint Benchmarks (Windows 11 x64 — Current App `v0.4.0`, Baseline `v0.1.0` Release)
 
 | Metric | Neiro (`v0.1.0` Release) |
 |---|---|
@@ -44,7 +44,7 @@ pnpm.cmd tauri dev
 # Typecheck & Svelte diagnostics
 pnpm.cmd check
 
-# Run Rust unit tests (15 tests across DB, YTM auth/InnerTube, LRC, local scanner & downloads)
+# Run Rust unit tests (37 tests across DB, YTM auth/InnerTube, media range/cache, LRC, local scanner & downloads)
 pnpm.cmd test:rust
 
 # Build production LTO binary & Windows NSIS installer

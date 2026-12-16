@@ -464,4 +464,52 @@ mod tests {
         );
         assert_eq!(clean_title("Neon Drive (feat. Kairo)"), "Neon Drive");
     }
+
+    #[test]
+    fn unrelated_synced_candidate_does_not_beat_exact_plain() {
+        let unrelated_synced = LrclibEntry {
+            track_name: Some("Completely Different Song".into()),
+            artist_name: Some("Other Artist".into()),
+            duration: Some(200.0),
+            instrumental: Some(false),
+            plain_lyrics: Some("Wrong plain".into()),
+            synced_lyrics: Some("[00:10.00] Wrong synced".into()),
+        };
+        let exact_plain = LrclibEntry {
+            track_name: Some("Midnight Signal".into()),
+            artist_name: Some("Kairo".into()),
+            duration: Some(200.0),
+            instrumental: Some(false),
+            plain_lyrics: Some("Right plain lyrics".into()),
+            synced_lyrics: None,
+        };
+
+        let chosen = select_best_lrclib_candidate(
+            vec![unrelated_synced, exact_plain],
+            "Midnight Signal",
+            "Kairo",
+            Some(200),
+            false,
+        )
+        .expect("should pick exact plain match");
+        assert_eq!(chosen.track_name.as_deref(), Some("Midnight Signal"));
+        assert!(chosen.synced_lyrics.is_none());
+
+        // Strict search override mode with only unrelated synced candidate returns None
+        let strict_only_unrelated = select_best_lrclib_candidate(
+            vec![LrclibEntry {
+                track_name: Some("Completely Different Song".into()),
+                artist_name: Some("Other Artist".into()),
+                duration: Some(200.0),
+                instrumental: Some(false),
+                plain_lyrics: None,
+                synced_lyrics: Some("[00:10.00] Wrong synced".into()),
+            }],
+            "Midnight Signal",
+            "Kairo",
+            Some(200),
+            true,
+        );
+        assert!(strict_only_unrelated.is_none());
+    }
 }

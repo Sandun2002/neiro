@@ -205,11 +205,15 @@ async fn dispatch_media_request(app: &AppHandle, request: Request<Vec<u8>>) -> R
     let is_head = request.method() == Method::HEAD;
     let resp = dispatch_media_request_inner(app, request).await;
     if is_head {
-        let (parts, _) = resp.into_parts();
-        Response::from_parts(parts, Vec::new())
+        strip_body_for_head(resp)
     } else {
         resp
     }
+}
+
+fn strip_body_for_head(resp: Response<Vec<u8>>) -> Response<Vec<u8>> {
+    let (parts, _) = resp.into_parts();
+    Response::from_parts(parts, Vec::new())
 }
 
 async fn dispatch_media_request_inner(
@@ -1683,5 +1687,51 @@ mod tests {
         );
         assert_eq!(parse_content_range_total_size("bytes 0-100/*"), None);
         assert_eq!(parse_content_range_total_size("invalid"), None);
+    }
+
+    #[test]
+    fn range_parsing_416_overflow_and_head_handling() {
+        // Suffix range on sized file vs unsized remote stream
+        assert_eq!(parse_range("bytes=-500", 2000), Some((1500, 1999)));
+        assert_eq!(parse_requested_range(Some("bytes=-500")), None);
+
+        // u64::MAX range start does not overflow
+        let max_range = compute_upstream_range(Some("bytes=18446744073709551615-"));
+        assert_eq!(
+            max_range.as_deref(),
+            Some("bytes=18446744073709551615-18446744073709551615")
+        );
+
+        // Out-of-bounds range on real file returns 416 Range Not Satisfiable
+        let tmp_file =
+            std::env::temp_dir().join(format!("neiro_range_test_{}.bin", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp_file, vec![7u8; 64]).expect("write temp file");
+        let resp_416 =
+            serve_file_with_range_blocking(&tmp_file, Some("audio/mpeg"), Some("bytes=100-200"), "*");
+        assert_eq!(resp_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            resp_416
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes */64")
+        );
+
+        // HEAD keeps headers and clears body
+        let get_resp = serve_file_with_range_blocking(&tmp_file, Some("audio/mpeg"), None, "*");
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        assert_eq!(get_resp.body().len(), 64);
+        let head_resp = strip_body_for_head(get_resp);
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert!(head_resp.body().is_empty());
+        assert_eq!(
+            head_resp
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("64")
+        );
+
+        let _ = std::fs::remove_file(&tmp_file);
     }
 }

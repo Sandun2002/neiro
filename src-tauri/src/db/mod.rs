@@ -1895,4 +1895,70 @@ mod tests {
         assert!(restored.shuffle);
         assert_eq!(restored.repeat, "all");
     }
+
+    #[test]
+    fn reorder_playlist_track_handles_duplicates_and_clamps_bounds() {
+        let db = Database::open_in_memory().expect("open db");
+        let pl = db.create_playlist("Dupes").unwrap();
+        let trk_a = sample_track("trk-a", "Alpha", "Artist");
+        let trk_b = sample_track("trk-b", "Beta", "Artist");
+
+        db.add_track_to_playlist(&pl.id, &trk_a).unwrap();
+        db.add_track_to_playlist(&pl.id, &trk_a).unwrap();
+        db.add_track_to_playlist(&pl.id, &trk_b).unwrap();
+
+        let reordered = db.reorder_playlist_track(&pl.id, 0, 1).unwrap();
+        let ids: Vec<&str> = reordered.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["trk-a", "trk-a", "trk-b"]);
+
+        let conn = db.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC")
+            .unwrap();
+        let positions: Vec<i64> = stmt
+            .query_map(params![pl.id], |r| r.get(0))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert_eq!(positions, vec![0, 1, 2]);
+        drop(stmt);
+        drop(conn);
+
+        // Out-of-bounds target clamps cleanly to end
+        let clamped = db.reorder_playlist_track(&pl.id, 0, 99).unwrap();
+        let ids_clamped: Vec<&str> = clamped.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids_clamped, vec!["trk-a", "trk-b", "trk-a"]);
+    }
+
+    #[test]
+    fn search_local_library_escapes_wildcards_and_folds_unicode() {
+        let db = Database::open_in_memory().expect("open db");
+        let t_pct = sample_track("t-pct", "100% Pure", "Artist");
+        let t_other = sample_track("t-other", "1000 Pure", "Artist");
+        let t_under = sample_track("t-under", "track_01", "Artist");
+        let t_under_other = sample_track("t-under-2", "trackX01", "Artist");
+        let t_unicode = sample_track("t-uni", "Été Indien", "Joe Dassin");
+
+        for t in [&t_pct, &t_other, &t_under, &t_under_other, &t_unicode] {
+            db.record_play(t, 10_000, false).unwrap();
+        }
+
+        let res_pct = db.search_local_library("100%").unwrap();
+        assert_eq!(
+            res_pct.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t-pct"]
+        );
+
+        let res_under = db.search_local_library("track_01").unwrap();
+        assert_eq!(
+            res_under.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t-under"]
+        );
+
+        let res_uni = db.search_local_library("été").unwrap();
+        assert_eq!(
+            res_uni.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t-uni"]
+        );
+    }
 }
