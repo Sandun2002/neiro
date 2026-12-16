@@ -4,6 +4,7 @@
   import { libraryStore } from "$lib/stores/library.svelte";
   import { viewCache } from "$lib/stores/viewCache.svelte";
   import type { NavRoute } from "$lib/types";
+  import CoverImage from "./CoverImage.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
 
   $effect(() => {
@@ -216,11 +217,13 @@
             title={ypl.title}
           >
             <div class="size-6 shrink-0 rounded-md overflow-hidden border border-white/10 bg-white/[0.05] grid place-items-center">
-              {#if ypl.coverUrl}
-                <img src={ypl.coverUrl} alt={ypl.title} class="size-full object-cover" />
-              {:else}
-                <Icon name="library" size={12} class="text-[var(--fg-2)]" />
-              {/if}
+              <CoverImage
+                src={ypl.coverUrl}
+                alt={ypl.title}
+                class="size-full object-cover"
+                fallbackIcon="library"
+                fallbackSize={12}
+              />
             </div>
             {#if !appStore.sidebarCollapsed}
               <span class="truncate flex-1">{ypl.title}</span>

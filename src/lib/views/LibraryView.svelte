@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CoverImage from "$lib/components/CoverImage.svelte";
   import Icon from "$lib/components/Icon.svelte";
   import TrackRow from "$lib/components/TrackRow.svelte";
   import { appStore } from "$lib/stores/app.svelte";
@@ -170,11 +171,13 @@
                   class="card-surface rounded-2xl p-3.5 text-left transition group space-y-3"
                 >
                   <div class="aspect-square w-full rounded-xl overflow-hidden bg-white/[0.05] border border-white/10 grid place-items-center">
-                    {#if ypl.coverUrl}
-                      <img src={ypl.coverUrl} alt={ypl.title} loading="lazy" class="size-full object-cover group-hover:scale-[1.03] transition duration-300" />
-                    {:else}
-                      <Icon name="library" size={28} class="text-[var(--fg-2)]" />
-                    {/if}
+                    <CoverImage
+                      src={ypl.coverUrl}
+                      alt={ypl.title}
+                      class="size-full object-cover group-hover:scale-[1.03] transition duration-300"
+                      fallbackIcon="library"
+                      fallbackSize={28}
+                    />
                   </div>
                   <div>
                     <div class="text-sm font-semibold text-[var(--fg-0)] truncate group-hover:text-[var(--accent)] transition">
@@ -230,6 +233,23 @@
           <div class="h-12 rounded-xl bg-white/[0.04] animate-pulse"></div>
         {/each}
       </div>
+    {:else if viewCache.ytmLikedError && combinedLikedTracks.length === 0}
+      <div class="glass-surface rounded-2xl p-8 text-center max-w-lg mx-auto my-8">
+        <Icon name="heart" size={28} class="mx-auto text-rose-400 mb-2 opacity-80" />
+        <div class="text-sm font-semibold text-[var(--fg-0)]">Could not load Liked Songs</div>
+        <p class="text-xs text-[var(--fg-2)] mt-1 break-words">{viewCache.ytmLikedError}</p>
+        <button
+          type="button"
+          onclick={() => {
+            const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
+            void viewCache.loadYtmLiked(authKey, true);
+          }}
+          class="mt-4 inline-flex items-center gap-1.5 h-9 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
+        >
+          <Icon name="refresh" size={13} />
+          <span>Retry</span>
+        </button>
+      </div>
     {:else if combinedLikedTracks.length === 0}
       <div class="glass-surface rounded-2xl p-8 text-center max-w-lg mx-auto my-8">
         <Icon name="heart" size={28} class="mx-auto text-[var(--fg-2)] mb-2 opacity-60" />
@@ -248,6 +268,18 @@
                 <span class="size-2.5 rounded-full border border-[var(--accent)] border-t-transparent animate-spin"></span>
                 <span>Syncing…</span>
               </span>
+            {:else if appStore.ytmAccount.signedIn}
+              <button
+                type="button"
+                onclick={() => {
+                  const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
+                  void viewCache.loadYtmLiked(authKey, true);
+                }}
+                class="inline-flex items-center gap-1 text-xs text-[var(--fg-2)] hover:text-[var(--fg-0)] transition"
+              >
+                <Icon name="refresh" size={11} />
+                <span>Sync</span>
+              </button>
             {/if}
           </div>
           <div class="flex items-center gap-2">

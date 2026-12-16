@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import CoverImage from "$lib/components/CoverImage.svelte";
   import Icon from "$lib/components/Icon.svelte";
   import MediaCard from "$lib/components/MediaCard.svelte";
   import TrackRow from "$lib/components/TrackRow.svelte";
@@ -64,11 +65,14 @@
       {/if}
 
       <div class="relative z-10 size-32 shrink-0 rounded-full overflow-hidden border border-white/15 shadow-2xl bg-white/[0.05] grid place-items-center">
-        {#if detail.coverUrl}
-          <img src={detail.coverUrl} alt={detail.name} class="size-full object-cover" />
-        {:else}
-          <Icon name="music" size={32} class="text-[var(--fg-2)]" />
-        {/if}
+        <CoverImage
+          src={detail.coverUrl}
+          alt={detail.name}
+          loading="eager"
+          class="size-full object-cover"
+          fallbackIcon="music"
+          fallbackSize={32}
+        />
       </div>
 
       <div class="relative z-10 min-w-0 flex-1 space-y-2">

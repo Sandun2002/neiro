@@ -3,6 +3,7 @@
   import { playerStore } from "$lib/stores/player.svelte";
   import type { ShelfItem } from "$lib/types";
   import { formatArtists } from "$lib/utils/format";
+  import CoverImage from "./CoverImage.svelte";
   import Icon from "./Icon.svelte";
 
   let { item }: { item: ShelfItem } = $props();
@@ -19,18 +20,23 @@
           : item.playlist.title
   );
 
-  const subtitle = $derived(
-    item.kind === "track"
-      ? formatArtists(item.track.artists)
-      : item.kind === "album"
-        ? [item.album.kind, item.album.year, formatArtists(item.album.artists)]
-            .filter(Boolean)
-            .slice(0, 2)
-            .join(" · ")
-        : item.kind === "artist"
-          ? item.artist.subscribers ?? "Artist"
-          : item.playlist.author ?? "Playlist"
-  );
+  const subtitle = $derived.by(() => {
+    if (item.kind === "track") return formatArtists(item.track.artists);
+    if (item.kind === "artist") return item.artist.subscribers ?? "Artist";
+    if (item.kind === "playlist") return item.playlist.author ?? "Playlist";
+
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of [item.album.kind, item.album.year, formatArtists(item.album.artists)]) {
+      const val = raw?.trim();
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parts.push(val);
+    }
+    return parts.slice(0, 2).join(" · ");
+  });
 
   const coverUrl = $derived(
     item.kind === "track"
@@ -65,16 +71,13 @@
       ? 'rounded-full'
       : 'rounded-xl'}"
   >
-    {#if coverUrl}
-      <img
-        src={coverUrl}
-        alt={title}
-        loading="lazy"
-        class="size-full object-cover group-hover:scale-105 transition-transform duration-300"
-      />
-    {:else}
-      <Icon name={isArtist ? "music" : "disc"} size={26} class="text-[var(--fg-2)]" />
-    {/if}
+    <CoverImage
+      src={coverUrl}
+      alt={title}
+      class="size-full object-cover group-hover:scale-105 transition-transform duration-300"
+      fallbackIcon={isArtist ? "music" : "disc"}
+      fallbackSize={26}
+    />
 
     {#if item.kind === "track"}
       <div

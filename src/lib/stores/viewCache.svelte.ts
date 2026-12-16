@@ -81,6 +81,7 @@ class ViewCacheStore {
   ytmLiked = $state<RemotePlaylistDetail | null>(null);
   ytmLikedAuthKey = $state<string | null>(null);
   ytmLikedLoading = $state(false);
+  ytmLikedError = $state<string | null>(null);
   ytmLikedIds = $derived(new Set(this.ytmLiked?.tracks.map((t) => t.id) ?? []));
   private ytmPlaylistsSeq = 0;
   private ytmLikedSeq = 0;
@@ -245,6 +246,7 @@ class ViewCacheStore {
       this.ytmLikedAuthKey = authKey;
       this.ytmLikedInFlightKey = null;
       this.ytmLikedLoading = false;
+      this.ytmLikedError = null;
       return;
     }
     if (!force && this.ytmLikedAuthKey === authKey && this.ytmLiked !== null) {
@@ -258,6 +260,7 @@ class ViewCacheStore {
     const seq = ++this.ytmLikedSeq;
     this.ytmLikedInFlightKey = authKey;
     this.ytmLikedLoading = true;
+    this.ytmLikedError = null;
     try {
       const first = await api.getRemotePlaylist("LM");
       if (seq !== this.ytmLikedSeq || this.ytmLikedInFlightKey !== authKey) return;
@@ -283,8 +286,10 @@ class ViewCacheStore {
         };
         token = page.continuation;
       }
-    } catch {
-      // Keep already-fetched liked tracks on same-account transient error
+    } catch (err) {
+      if (seq === this.ytmLikedSeq && !this.ytmLiked) {
+        this.ytmLikedError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
       if (seq === this.ytmLikedSeq) {
         this.ytmLikedLoading = false;

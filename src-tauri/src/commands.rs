@@ -830,3 +830,8 @@ pub async fn app_update_tools(
 ) -> AppResult<ToolsUpdateResult> {
     crate::tools::check_and_update_tools(&app, force.unwrap_or(true)).await
 }
+
+#[tauri::command]
+pub fn set_taskbar_playback_state(app: AppHandle, is_playing: bool, has_track: bool) {
+    crate::taskbar::update_taskbar_playback_state(&app, is_playing, has_track);
+}

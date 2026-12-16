@@ -353,6 +353,8 @@ export const api = {
 
   getQueueState: () => call<QueueSnapshot | null>("queue_get"),
   saveQueueState: (snapshot: QueueSnapshot) => call<void>("queue_save", { snapshot }),
+  setTaskbarPlaybackState: (isPlaying: boolean, hasTrack: boolean) =>
+    call<void>("set_taskbar_playback_state", { isPlaying, hasTrack }),
 };
 
 export async function listenLocalLibrary(

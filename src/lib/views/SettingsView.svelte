@@ -380,29 +380,6 @@
           <span class="size-4 rounded-full bg-white shadow-sm"></span>
         </span>
       </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.autoUpdateTools}
-        onclick={() =>
-          void appStore.updateSettings({ autoUpdateTools: !s.autoUpdateTools })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition sm:col-span-2"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Auto-update yt-dlp & ffmpeg</div>
-          <div class="text-[11px] text-[var(--fg-2)]">
-            Keep streaming and transcoding tools updated daily in the background
-          </div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.autoUpdateTools
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
     </div>
   </section>
 
@@ -602,29 +579,6 @@
         <span class="text-xs text-[var(--fg-0)]">Report Plays</span>
         <span
           class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.ytmReportPlays
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.autoUpdateTools}
-        onclick={() =>
-          void appStore.updateSettings({ autoUpdateTools: !s.autoUpdateTools })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition sm:col-span-2"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Auto-update yt-dlp & ffmpeg</div>
-          <div class="text-[11px] text-[var(--fg-2)]">
-            Keep streaming and transcoding tools updated daily in the background
-          </div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.autoUpdateTools
             ? 'bg-[var(--accent)] justify-end'
             : 'bg-white/15 justify-start'}"
         >

@@ -341,14 +341,7 @@ impl InnerTubeClient {
         cookies: &[YtmCookie],
         account: &YtmAccountStatus,
     ) -> AppResult<RemotePlaylistDetail> {
-        let normalized_id = if browse_id.starts_with("VL")
-            || browse_id == "LM"
-            || browse_id.starts_with("FEmusic_")
-        {
-            browse_id.to_string()
-        } else {
-            format!("VL{browse_id}")
-        };
+        let normalized_id = normalize_playlist_browse_id(browse_id);
 
         let data = self
             .post(
@@ -361,6 +354,27 @@ impl InnerTubeClient {
 
         let mut detail = parse_playlist_detail(&normalized_id, &data);
         detail.continuation = extract_playlist_page1_token(&data);
+
+        // Fallback: some YTM accounts return Liked Music under FEmusic_liked_videos
+        if detail.tracks.is_empty() && normalized_id == "VLLM" {
+            if let Ok(fallback_data) = self
+                .post(
+                    "browse",
+                    json!({ "browseId": "FEmusic_liked_videos" }),
+                    cookies,
+                    Some(account),
+                )
+                .await
+            {
+                let mut fallback_detail =
+                    parse_playlist_detail("FEmusic_liked_videos", &fallback_data);
+                fallback_detail.continuation = extract_playlist_page1_token(&fallback_data);
+                if !fallback_detail.tracks.is_empty() {
+                    detail = fallback_detail;
+                }
+            }
+        }
+
         Ok(detail)
     }
 
@@ -996,6 +1010,17 @@ fn parse_responsive_track(
     })
 }
 
+fn normalize_playlist_browse_id(browse_id: &str) -> String {
+    let trimmed = browse_id.trim();
+    if trimmed == "LM" {
+        "VLLM".to_string()
+    } else if trimmed.starts_with("VL") || trimmed.starts_with("FEmusic_") {
+        trimmed.to_string()
+    } else {
+        format!("VL{trimmed}")
+    }
+}
+
 fn parse_two_row_item(item: &Value) -> Option<ShelfItem> {
     let title = runs_text(&item["title"])?;
     let cover_url = best_thumbnail(&item["thumbnailRenderer"], 544);
@@ -1051,7 +1076,22 @@ fn parse_two_row_item(item: &Value) -> Option<ShelfItem> {
         });
     }
 
-    let (artists, _, year) = extract_artists_from_runs(&subtitle_runs);
+    let (artists, _, mut year) = extract_artists_from_runs(&subtitle_runs);
+    let raw_kind = subtitle_runs
+        .first()
+        .and_then(|r| r["text"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let kind = match raw_kind {
+        Some(token) if token.len() == 4 && token.chars().all(|c| c.is_ascii_digit()) => {
+            if year.is_none() {
+                year = Some(token.to_string());
+            }
+            Some("Album".to_string())
+        }
+        Some(token) => Some(token.to_string()),
+        None => None,
+    };
     Some(ShelfItem::Album {
         album: AlbumSummary {
             id: browse_id.to_string(),
@@ -1059,10 +1099,7 @@ fn parse_two_row_item(item: &Value) -> Option<ShelfItem> {
             artists,
             year,
             cover_url,
-            kind: subtitle_runs
-                .first()
-                .and_then(|r| r["text"].as_str())
-                .map(|s| s.to_string()),
+            kind,
         },
     })
 }
@@ -1110,7 +1147,22 @@ fn parse_responsive_shelf_item(item: &Value) -> Option<ShelfItem> {
         });
     }
 
-    let (artists, _, year) = extract_artists_from_runs(&subtitle_runs);
+    let (artists, _, mut year) = extract_artists_from_runs(&subtitle_runs);
+    let raw_kind = subtitle_runs
+        .first()
+        .and_then(|r| r["text"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let kind = match raw_kind {
+        Some(token) if token.len() == 4 && token.chars().all(|c| c.is_ascii_digit()) => {
+            if year.is_none() {
+                year = Some(token.to_string());
+            }
+            Some("Album".to_string())
+        }
+        Some(token) => Some(token.to_string()),
+        None => None,
+    };
     Some(ShelfItem::Album {
         album: AlbumSummary {
             id: browse_id.to_string(),
@@ -1118,10 +1170,7 @@ fn parse_responsive_shelf_item(item: &Value) -> Option<ShelfItem> {
             artists,
             year,
             cover_url,
-            kind: subtitle_runs
-                .first()
-                .and_then(|r| r["text"].as_str())
-                .map(|s| s.to_string()),
+            kind,
         },
     })
 }
@@ -1326,7 +1375,22 @@ fn parse_search_card_item(card: &Value) -> Option<ShelfItem> {
         });
     }
 
-    let (artists, _, year) = extract_artists_from_runs(&subtitle_runs);
+    let (artists, _, mut year) = extract_artists_from_runs(&subtitle_runs);
+    let raw_kind = subtitle_runs
+        .first()
+        .and_then(|r| r["text"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let kind = match raw_kind {
+        Some(token) if token.len() == 4 && token.chars().all(|c| c.is_ascii_digit()) => {
+            if year.is_none() {
+                year = Some(token.to_string());
+            }
+            Some("Album".to_string())
+        }
+        Some(token) => Some(token.to_string()),
+        None => None,
+    };
     Some(ShelfItem::Album {
         album: AlbumSummary {
             id: browse_id.to_string(),
@@ -1334,10 +1398,7 @@ fn parse_search_card_item(card: &Value) -> Option<ShelfItem> {
             artists,
             year,
             cover_url,
-            kind: subtitle_runs
-                .first()
-                .and_then(|r| r["text"].as_str())
-                .map(|s| s.to_string()),
+            kind,
         },
     })
 }
@@ -1539,6 +1600,17 @@ fn parse_radio_tracks(data: &Value) -> Vec<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_playlist_browse_id_maps_lm_to_vllm() {
+        assert_eq!(normalize_playlist_browse_id("LM"), "VLLM");
+        assert_eq!(normalize_playlist_browse_id("VLLM"), "VLLM");
+        assert_eq!(
+            normalize_playlist_browse_id("FEmusic_liked_videos"),
+            "FEmusic_liked_videos"
+        );
+        assert_eq!(normalize_playlist_browse_id("PL12345"), "VLPL12345");
+    }
 
     #[test]
     fn resizes_googleusercontent_thumbnails_and_parses_durations() {

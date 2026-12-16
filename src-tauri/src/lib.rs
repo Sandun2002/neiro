@@ -8,6 +8,7 @@ mod lyrics;
 mod media_protocol;
 mod models;
 mod presence;
+mod taskbar;
 mod tools;
 mod tray;
 mod window;
@@ -84,6 +85,7 @@ pub fn run() {
 
                 let _ = win.show();
                 let _ = win.set_focus();
+                taskbar::init_taskbar_controls(app.handle(), &win);
             }
 
             // Deferred startup rescan (4s) so initial UI paint stays instantaneous
@@ -259,6 +261,7 @@ pub fn run() {
             commands::presence_update,
             commands::queue_get,
             commands::queue_save,
+            commands::set_taskbar_playback_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Neiro application");

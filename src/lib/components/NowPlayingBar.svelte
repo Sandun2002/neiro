@@ -3,6 +3,7 @@
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import { formatArtists, formatTime } from "$lib/utils/format";
+  import CoverImage from "./CoverImage.svelte";
   import Icon from "./Icon.svelte";
 
   const track = $derived(playerStore.currentTrack);
@@ -63,11 +64,15 @@
       title="Open Immersive Lyrics Stage"
       aria-label="Open Lyrics Stage"
     >
-      {#if track?.coverUrl}
-        <img src={track.coverUrl} alt={track.title} class="size-full object-cover" />
-      {:else}
-        <Icon name="disc" size={20} class="text-[var(--accent)] opacity-80" />
-      {/if}
+      <CoverImage
+        src={track?.coverUrl}
+        alt={track?.title ?? ""}
+        loading="eager"
+        class="size-full object-cover"
+        fallbackIcon="disc"
+        fallbackSize={20}
+        fallbackClass="text-[var(--accent)] opacity-80"
+      />
     </button>
 
     {#if track}

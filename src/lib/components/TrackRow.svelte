@@ -6,6 +6,7 @@
   import { playerStore } from "$lib/stores/player.svelte";
   import type { Track } from "$lib/types";
   import { formatDurationMs } from "$lib/utils/format";
+  import CoverImage from "./CoverImage.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -112,11 +113,13 @@
       aria-label={`Play ${track.title}`}
       class="size-10 shrink-0 rounded-lg overflow-hidden bg-white/[0.06] border border-white/10 grid place-items-center"
     >
-      {#if track.coverUrl}
-        <img src={track.coverUrl} alt={track.title} loading="lazy" class="size-full object-cover" />
-      {:else}
-        <Icon name="music" size={15} class="text-[var(--fg-2)]" />
-      {/if}
+      <CoverImage
+        src={track.coverUrl}
+        alt={track.title}
+        class="size-full object-cover"
+        fallbackIcon="music"
+        fallbackSize={15}
+      />
     </button>
     <div class="min-w-0 flex-1">
       <button

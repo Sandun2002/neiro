@@ -164,6 +164,9 @@ class PlayerStore {
   }
 
   private syncMediaSessionPlayback(): void {
+    void api
+      .setTaskbarPlaybackState(this.isPlaying, Boolean(this.currentTrack))
+      .catch(() => {});
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     navigator.mediaSession.playbackState = this.currentTrack
       ? this.isPlaying

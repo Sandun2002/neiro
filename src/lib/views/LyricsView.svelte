@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CoverImage from "$lib/components/CoverImage.svelte";
   import Icon from "$lib/components/Icon.svelte";
   import LyricsPanel from "$lib/components/LyricsPanel.svelte";
   import { appStore } from "$lib/stores/app.svelte";
@@ -27,11 +28,15 @@
         class="aspect-square w-full max-w-[300px] rounded-3xl overflow-hidden border border-white/15 shadow-2xl grid place-items-center"
         style="background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 26%, var(--bg-2)), color-mix(in srgb, var(--accent-2) 24%, var(--bg-1)));"
       >
-        {#if track?.coverUrl}
-          <img src={track.coverUrl} alt={track.title} class="size-full object-cover" />
-        {:else}
-          <Icon name="disc" size={56} class="text-[var(--accent)] opacity-80" />
-        {/if}
+        <CoverImage
+          src={track?.coverUrl}
+          alt={track?.title ?? ""}
+          loading="eager"
+          class="size-full object-cover"
+          fallbackIcon="disc"
+          fallbackSize={56}
+          fallbackClass="text-[var(--accent)] opacity-80"
+        />
       </div>
 
       {#if track}
