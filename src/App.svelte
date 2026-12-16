@@ -280,12 +280,16 @@
         onscroll={() => {
           if (mainEl) viewCache.saveScroll(appStore.route, mainEl.scrollTop);
         }}
-        class="flex-1 min-w-0 {appStore.route.kind === 'lyrics'
-          ? 'overflow-hidden p-0'
+        class="relative flex-1 min-w-0 {appStore.route.kind === 'lyrics'
+          ? 'flex flex-col overflow-hidden p-0'
           : 'overflow-y-auto scroll-quiet px-6 sm:px-8 pt-6'}"
       >
         {#key JSON.stringify(appStore.route)}
-          <div class={appStore.route.kind === "lyrics" ? "h-full" : "animate-view-enter h-full"}>
+          <div
+            class={appStore.route.kind === "lyrics"
+              ? "relative flex-1 min-h-0 w-full"
+              : "animate-view-enter h-full"}
+          >
             {#if appStore.route.kind === "home"}
               <HomeView />
             {:else if appStore.route.kind === "search"}

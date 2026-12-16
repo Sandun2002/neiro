@@ -11,7 +11,7 @@
   const liked = $derived(libraryStore.isLiked(track?.id));
 </script>
 
-<div class="relative h-full w-full overflow-hidden select-none">
+<div class="absolute inset-0 overflow-hidden select-none bg-[#0b0b0d]">
   <!-- Unified full-bleed blurred album backdrop (clipped cleanly inside container) -->
   {#if track?.coverUrl}
     <img
@@ -22,13 +22,13 @@
     />
   {/if}
   <div
-    class="pointer-events-none absolute inset-0 bg-gradient-to-br from-black/55 via-[#0b0b0e]/75 to-black/90"
+    class="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#0b0b0d]/55 via-[#0b0b0d]/75 to-[#0b0b0d]/92"
     aria-hidden="true"
   ></div>
 
   <!-- Centered Stage -->
   <div
-    class="relative z-10 h-full max-w-6xl mx-auto px-8 lg:px-14 py-8 grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] gap-10 lg:gap-16 items-center"
+    class="relative z-10 h-full w-full max-w-6xl mx-auto px-8 lg:px-14 py-8 grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] gap-10 lg:gap-16 items-center"
   >
     <!-- Left: Artwork & Track Metadata -->
     <div class="flex flex-col items-start justify-center space-y-6">

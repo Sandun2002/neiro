@@ -6,6 +6,7 @@
   import type { NavRoute } from "$lib/types";
   import CoverImage from "./CoverImage.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
+  import NeiroLogo from "./NeiroLogo.svelte";
 
   $effect(() => {
     const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
@@ -83,14 +84,7 @@
     <div
       class="size-8 shrink-0 rounded-lg grid place-items-center bg-white/[0.06] border border-white/[0.07]"
     >
-      <svg viewBox="0 0 100 100" class="size-4.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
-        <path
-          d="M 24 78 L 24 24 L 50 56 L 76 22 L 76 76"
-          stroke="var(--fg-0)"
-          stroke-width="11"
-        />
-        <circle cx="76" cy="22" r="6" fill="var(--fg-0)" />
-      </svg>
+      <NeiroLogo class="size-5 text-[var(--fg-0)]" />
     </div>
     {#if !appStore.sidebarCollapsed}
       <div class="min-w-0">
