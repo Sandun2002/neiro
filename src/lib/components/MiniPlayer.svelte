@@ -9,10 +9,30 @@
   const liked = $derived(libraryStore.isLiked(track?.id));
   let isScrubbing = $state(false);
   let scrubValue = $state(0);
+  let ignoreNextChange = false;
   const displayTime = $derived(isScrubbing ? scrubValue : playerStore.currentTime);
   const pct = $derived(
     playerStore.duration > 0 ? Math.min(100, (displayTime / playerStore.duration) * 100) : 0
   );
+
+  $effect(() => {
+    if (!isScrubbing) return;
+    const commitScrub = () => {
+      if (!isScrubbing) return;
+      isScrubbing = false;
+      ignoreNextChange = true;
+      queueMicrotask(() => {
+        ignoreNextChange = false;
+      });
+      playerStore.seek(scrubValue);
+    };
+    window.addEventListener("pointerup", commitScrub);
+    window.addEventListener("pointercancel", commitScrub);
+    return () => {
+      window.removeEventListener("pointerup", commitScrub);
+      window.removeEventListener("pointercancel", commitScrub);
+    };
+  });
 </script>
 
 <div class="neiro-shell h-full w-full flex flex-col justify-between p-3 select-none relative overflow-hidden">
@@ -124,6 +144,7 @@
       value={displayTime}
       disabled={!track}
       onpointerdown={() => {
+        ignoreNextChange = false;
         isScrubbing = true;
         scrubValue = playerStore.currentTime;
       }}
@@ -133,14 +154,13 @@
       }}
       onchange={(e) => {
         const v = Number((e.currentTarget as HTMLInputElement).value);
+        if (ignoreNextChange) {
+          ignoreNextChange = false;
+          isScrubbing = false;
+          return;
+        }
         isScrubbing = false;
         playerStore.seek(v);
-      }}
-      onpointerup={() => {
-        isScrubbing = false;
-      }}
-      onpointercancel={() => {
-        isScrubbing = false;
       }}
       aria-label="Seek"
       class="neiro-range flex-1 disabled:opacity-40"

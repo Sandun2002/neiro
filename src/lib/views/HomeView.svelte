@@ -21,6 +21,7 @@
   let loadingFeed = $state(viewCache.homeShelves === null);
   let feedError = $state<string | null>(null);
   let signinBusy = $state(false);
+  let feedSeq = 0;
 
   async function openSignin() {
     signinBusy = true;
@@ -35,25 +36,33 @@
   }
 
   async function loadHomeFeed(authKey?: string) {
+    const seq = ++feedSeq;
     loadingFeed = true;
     feedError = null;
     try {
       const next = await api.getHome();
+      if (seq !== feedSeq) return;
       shelves = next;
       const key = authKey ?? `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
       viewCache.setHome(key, next);
     } catch (err) {
-      feedError = String(err);
+      if (seq === feedSeq) {
+        feedError = String(err);
+      }
     } finally {
-      loadingFeed = false;
+      if (seq === feedSeq) {
+        loadingFeed = false;
+      }
     }
   }
 
   $effect(() => {
     const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
     if (viewCache.homeShelves !== null && viewCache.homeAuthKey === authKey) {
+      feedSeq += 1;
       shelves = viewCache.homeShelves;
       loadingFeed = false;
+      feedError = null;
       return;
     }
     void loadHomeFeed(authKey);
@@ -241,7 +250,7 @@
       </button>
     </section>
   {:else}
-    {#each shelves as shelf (shelf.title)}
+    {#each shelves as shelf, idx (`${shelf.title}-${idx}`)}
       <section class="space-y-3">
         <h2 class="font-display text-lg font-semibold text-[var(--fg-0)]">{shelf.title}</h2>
         <div class="flex gap-3.5 overflow-x-auto scroll-quiet pb-2">

@@ -9,6 +9,7 @@
   let editingName = $state(false);
   let draftName = $state("");
   let confirmDelete = $state(false);
+  let removingTrack = $state(false);
 
   $effect(() => {
     confirmDelete = false;
@@ -16,7 +17,19 @@
     void libraryStore.loadPlaylist(playlistId);
   });
 
-  const detail = $derived(libraryStore.activePlaylist);
+  const detail = $derived(
+    libraryStore.activePlaylist?.id === playlistId ? libraryStore.activePlaylist : null
+  );
+
+  async function removeTrackAt(id: string, idx: number) {
+    if (removingTrack) return;
+    removingTrack = true;
+    try {
+      await libraryStore.removeFromPlaylist(id, idx);
+    } finally {
+      removingTrack = false;
+    }
+  }
 
   function startRename() {
     if (!detail) return;
@@ -154,7 +167,8 @@
             track={trk}
             index={idx}
             queue={detail.tracks}
-            onRemove={() => void libraryStore.removeFromPlaylist(detail.id, idx)}
+            removeDisabled={removingTrack}
+            onRemove={() => void removeTrackAt(detail.id, idx)}
           />
         {/each}
       </div>

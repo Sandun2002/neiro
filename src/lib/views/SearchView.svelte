@@ -22,6 +22,21 @@
   let searching = $state(false);
   let searchError = $state<string | null>(null);
   let searchSeq = 0;
+  let suggestSeq = 0;
+  let blurTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const hasVisibleRemoteResults = $derived.by(() => {
+    if (activeTab === "songs") return remoteResults.tracks.length > 0;
+    if (activeTab === "albums") return remoteResults.albums.length > 0;
+    if (activeTab === "artists") return remoteResults.artists.length > 0;
+    if (activeTab === "playlists") return remoteResults.playlists.length > 0;
+    return (
+      remoteResults.tracks.length > 0 ||
+      remoteResults.albums.length > 0 ||
+      remoteResults.artists.length > 0 ||
+      remoteResults.playlists.length > 0
+    );
+  });
 
   async function executeSearch(q: string, tab: FilterTab, force = false) {
     const clean = q.trim();
@@ -30,6 +45,7 @@
 
     if (!clean) {
       searchSeq += 1;
+      searching = false;
       viewCache.searchRemoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
       viewCache.searchLocalResults = { tracks: [], playlists: [] };
       viewCache.searchLastExecuted = "";
@@ -39,6 +55,7 @@
 
     const cacheKey = `${tab}:${clean}`;
     if (!force && viewCache.searchLastExecuted === cacheKey) {
+      searching = false;
       return;
     }
 
@@ -87,6 +104,9 @@
     viewCache.searchTab = tab;
 
     if (!q) {
+      searchSeq += 1;
+      suggestSeq += 1;
+      searching = false;
       suggestions = [];
       viewCache.searchRemoteResults = { tracks: [], albums: [], artists: [], playlists: [] };
       viewCache.searchLocalResults = { tracks: [], playlists: [] };
@@ -94,19 +114,30 @@
       return;
     }
 
+    if (tab === "local") {
+      suggestSeq += 1;
+      suggestions = [];
+    }
+
     if (viewCache.searchLastExecuted === `${tab}:${q}`) {
+      searchSeq += 1;
+      searching = false;
       return;
     }
 
     const suggestTimer = setTimeout(() => {
       if (tab !== "local") {
+        const sSeq = ++suggestSeq;
         void api
           .suggest(q)
           .then((list) => {
+            if (sSeq !== suggestSeq) return;
             suggestions = list.slice(0, 6);
           })
           .catch(() => {
-            suggestions = [];
+            if (sSeq === suggestSeq) {
+              suggestions = [];
+            }
           });
       }
     }, 150);
@@ -118,6 +149,15 @@
     return () => {
       clearTimeout(suggestTimer);
       clearTimeout(searchTimer);
+    };
+  });
+
+  $effect(() => {
+    return () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
+      }
     };
   });
 
@@ -154,12 +194,24 @@
       />
       <input
         bind:value={query}
-        onfocus={() => (showSuggestions = true)}
+        onfocus={() => {
+          if (blurTimer) {
+            clearTimeout(blurTimer);
+            blurTimer = null;
+          }
+          showSuggestions = true;
+        }}
         oninput={() => {
           showSuggestions = true;
           activeSuggestion = -1;
         }}
-        onblur={() => setTimeout(() => (showSuggestions = false), 150)}
+        onblur={() => {
+          if (blurTimer) clearTimeout(blurTimer);
+          blurTimer = setTimeout(() => {
+            showSuggestions = false;
+            blurTimer = null;
+          }, 150);
+        }}
         onkeydown={(e) => {
           if (e.key === "ArrowDown" && showSuggestions && suggestions.length > 0) {
             e.preventDefault();
@@ -268,10 +320,51 @@
         <div class="text-sm font-semibold text-[var(--fg-0)]">No local matches for "{query.trim()}"</div>
       </div>
     {:else}
-      <div class="space-y-1">
-        {#each localResults.tracks as track, idx (track.id)}
-          <TrackRow {track} index={idx} queue={localResults.tracks} />
-        {/each}
+      <div class="space-y-6">
+        {#if localResults.playlists.length > 0}
+          <section class="space-y-3">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+              Local Playlists
+            </h2>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {#each localResults.playlists as pl (pl.id)}
+                <button
+                  type="button"
+                  onclick={() => appStore.navigate({ kind: "playlist", id: pl.id })}
+                  class="card-surface rounded-2xl p-3.5 text-left transition group flex items-center gap-3"
+                >
+                  <div
+                    class="size-12 shrink-0 rounded-xl grid place-items-center font-display text-lg font-bold text-[var(--fg-0)] border border-white/10"
+                    style="background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 28%, var(--bg-2)), color-mix(in srgb, var(--accent-2) 26%, var(--bg-3)));"
+                  >
+                    {pl.name.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-sm font-semibold text-[var(--fg-0)] truncate group-hover:text-[var(--accent)] transition">
+                      {pl.name}
+                    </div>
+                    <div class="text-xs text-[var(--fg-2)] mt-0.5">
+                      {pl.trackCount} {pl.trackCount === 1 ? "track" : "tracks"}
+                    </div>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          </section>
+        {/if}
+
+        {#if localResults.tracks.length > 0}
+          <section class="space-y-2">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+              Tracks
+            </h2>
+            <div class="space-y-1">
+              {#each localResults.tracks as track, idx (`${track.id}-${idx}`)}
+                <TrackRow {track} index={idx} queue={localResults.tracks} />
+              {/each}
+            </div>
+          </section>
+        {/if}
       </div>
     {/if}
   {:else}
@@ -319,7 +412,7 @@
       </section>
     {/if}
 
-    {#if remoteResults.tracks.length === 0 && remoteResults.albums.length === 0 && remoteResults.artists.length === 0 && remoteResults.playlists.length === 0}
+    {#if !hasVisibleRemoteResults}
       <div class="glass-surface rounded-2xl p-8 text-center max-w-xl">
         <div class="text-sm font-semibold text-[var(--fg-0)]">No results for "{query.trim()}"</div>
       </div>

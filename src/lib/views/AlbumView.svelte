@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
   import TrackRow from "$lib/components/TrackRow.svelte";
   import { api } from "$lib/ipc";
@@ -17,7 +18,7 @@
   $effect(() => {
     const id = browseId;
     const seq = ++requestSeq;
-    if (viewCache.getAlbum(id)) {
+    if (untrack(() => viewCache.getAlbum(id))) {
       loading = false;
       error = null;
       return;

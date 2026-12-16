@@ -171,7 +171,7 @@
                         <div class="text-xs font-medium text-[var(--fg-0)] truncate">{qTrack.title}</div>
                         <div class="text-[11px] text-[var(--fg-2)] truncate">{formatArtists(qTrack.artists)}</div>
                       </button>
-                      <div class="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                      <div class="hidden group-hover:flex group-focus-within:flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
                           disabled={idx <= playerStore.queueIndex + 1}
@@ -211,7 +211,7 @@
                           <Icon name="close" size={12} />
                         </button>
                       </div>
-                      <span class="font-mono-num text-[11px] text-[var(--fg-2)] shrink-0 group-hover:hidden">
+                      <span class="font-mono-num text-[11px] text-[var(--fg-2)] shrink-0 group-hover:hidden group-focus-within:hidden">
                         {formatDurationMs(qTrack.durationMs)}
                       </span>
                     </div>
@@ -303,6 +303,7 @@
                 max="10"
                 step="1"
                 value={fx.bass}
+                aria-label="Sub Bass Boost"
                 oninput={(e) =>
                   void playerStore.updateEffects({
                     bass: Number((e.currentTarget as HTMLInputElement).value),
@@ -322,6 +323,7 @@
                 max="1.4"
                 step="0.05"
                 value={fx.speed}
+                aria-label="Playback Speed"
                 oninput={(e) =>
                   void playerStore.updateEffects({
                     speed: Number((e.currentTarget as HTMLInputElement).value),
@@ -353,6 +355,7 @@
                 max="1"
                 step="0.05"
                 value={fx.reverb}
+                aria-label="Atmospheric Reverb"
                 oninput={(e) =>
                   void playerStore.updateEffects({
                     reverb: Number((e.currentTarget as HTMLInputElement).value),
@@ -372,6 +375,7 @@
                 max="1"
                 step="0.05"
                 value={fx.spatial8d}
+                aria-label="8D Spatial Orbit"
                 oninput={(e) =>
                   void playerStore.updateEffects({
                     spatial8d: Number((e.currentTarget as HTMLInputElement).value),

@@ -13,6 +13,18 @@
     }
   });
 
+  $effect(() => {
+    if (!appStore.createPlaylistOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   function close() {
     appStore.createPlaylistOpen = false;
   }
@@ -38,6 +50,10 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="Create Playlist"
+    tabindex="-1"
     class="fixed inset-0 z-[85] bg-black/60 backdrop-blur-sm grid place-items-center p-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) close();
@@ -59,9 +75,6 @@
         bind:value={name}
         placeholder="e.g. Midnight Synthwave"
         class="w-full h-10 px-3 rounded-xl bg-black/30 border border-[var(--border-subtle)] focus:border-[var(--accent)] text-sm text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none transition"
-        onkeydown={(e) => {
-          if (e.key === "Escape") close();
-        }}
       />
 
       <div class="flex items-center justify-end gap-2">

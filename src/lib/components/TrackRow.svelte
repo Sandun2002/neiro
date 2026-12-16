@@ -15,6 +15,7 @@
     showAlbum = true,
     sourceKey,
     onRemove,
+    removeDisabled = false,
   }: {
     track: Track;
     index: number;
@@ -22,6 +23,7 @@
     showAlbum?: boolean;
     sourceKey?: string;
     onRemove?: () => void;
+    removeDisabled?: boolean;
   } = $props();
 
   const instanceUid = crypto.randomUUID();
@@ -78,10 +80,10 @@
 </script>
 
 <div
-  class="group relative flex items-center gap-3 px-3 py-2 rounded-xl transition {isCurrent
+  class="group relative flex items-center gap-3 px-3 py-2 rounded-xl transition {menuOpen ? 'z-30' : ''} {isCurrent
     ? 'bg-white/[0.08] border border-[var(--accent)]/30'
     : 'hover:bg-white/[0.05] border border-transparent'}"
-  style="content-visibility: auto; contain-intrinsic-size: 58px;"
+  style={menuOpen ? "content-visibility: visible;" : "content-visibility: auto; contain-intrinsic-size: 58px;"}
 >
   <!-- Index / Play Trigger -->
   <button
@@ -103,22 +105,27 @@
   </button>
 
   <!-- Cover + Title + Artists -->
-  <button
-    type="button"
-    onclick={handlePlayClick}
-    class="flex items-center gap-3 min-w-0 flex-1 text-left"
-  >
-    <div class="size-10 shrink-0 rounded-lg overflow-hidden bg-white/[0.06] border border-white/10 grid place-items-center">
+  <div class="flex items-center gap-3 min-w-0 flex-1">
+    <button
+      type="button"
+      onclick={handlePlayClick}
+      aria-label={`Play ${track.title}`}
+      class="size-10 shrink-0 rounded-lg overflow-hidden bg-white/[0.06] border border-white/10 grid place-items-center"
+    >
       {#if track.coverUrl}
         <img src={track.coverUrl} alt={track.title} loading="lazy" class="size-full object-cover" />
       {:else}
         <Icon name="music" size={15} class="text-[var(--fg-2)]" />
       {/if}
-    </div>
+    </button>
     <div class="min-w-0 flex-1">
-      <div class="text-sm font-medium truncate {isCurrent ? 'text-[var(--accent)]' : 'text-[var(--fg-0)]'}">
+      <button
+        type="button"
+        onclick={handlePlayClick}
+        class="block max-w-full text-left text-sm font-medium truncate {isCurrent ? 'text-[var(--accent)]' : 'text-[var(--fg-0)]'}"
+      >
         {track.title}
-      </div>
+      </button>
       <div class="text-xs text-[var(--fg-2)] truncate flex items-center gap-1">
         {#if track.artists.length === 0}
           <span>Unknown Artist</span>
@@ -126,23 +133,13 @@
           {#each track.artists as artist, i}
             {#if i > 0}<span>,</span>{/if}
             {#if artist.id}
-              <span
-                role="link"
-                tabindex="0"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  if (artist.id) appStore.navigate({ kind: "artist", id: artist.id });
-                }}
-                onkeydown={(e) => {
-                  if (e.key === "Enter" && artist.id) {
-                    e.stopPropagation();
-                    appStore.navigate({ kind: "artist", id: artist.id });
-                  }
-                }}
-                class="hover:text-[var(--fg-0)] hover:underline cursor-pointer"
+              <button
+                type="button"
+                onclick={() => artist.id && appStore.navigate({ kind: "artist", id: artist.id })}
+                class="hover:text-[var(--fg-0)] hover:underline truncate max-w-full text-left"
               >
                 {artist.name}
-              </span>
+              </button>
             {:else}
               <span>{artist.name}</span>
             {/if}
@@ -150,7 +147,7 @@
         {/if}
       </div>
     </div>
-  </button>
+  </div>
 
   <!-- Album link -->
   {#if showAlbum}
@@ -190,7 +187,7 @@
         <button
           type="button"
           onclick={() => void downloadsStore.start(track)}
-          class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-[var(--accent)] hover:bg-white/[0.06] transition"
+          class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 hover:text-[var(--accent)] hover:bg-white/[0.06] transition"
           title="Download for offline"
           aria-label="Download track"
         >
@@ -204,7 +201,7 @@
       onclick={() => void libraryStore.toggleLike(track)}
       class="size-7 grid place-items-center rounded-lg transition {liked
         ? 'text-[var(--accent)]'
-        : 'text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06]'}"
+        : 'text-[var(--fg-2)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06]'}"
       title={liked ? "Unlike" : "Like"}
       aria-label="Toggle like"
     >
@@ -220,7 +217,7 @@
         }}
         class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] {menuOpen
           ? 'opacity-100 text-[var(--fg-0)] bg-white/[0.06]'
-          : 'opacity-0 group-hover:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06]'} transition"
+          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 hover:text-[var(--fg-0)] hover:bg-white/[0.06]'} transition"
         title="Queue & Playlist Options"
         aria-label="Queue and playlist options"
         aria-expanded={menuOpen}
@@ -295,11 +292,12 @@
     {#if onRemove}
       <button
         type="button"
+        disabled={removeDisabled}
         onclick={(e) => {
           e.stopPropagation();
           onRemove();
         }}
-        class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 hover:text-rose-400 hover:bg-white/[0.06] transition"
+        class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 hover:text-rose-400 hover:bg-white/[0.06] disabled:opacity-40 transition"
         title="Remove from playlist"
         aria-label="Remove track"
       >

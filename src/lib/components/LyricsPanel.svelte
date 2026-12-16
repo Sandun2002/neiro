@@ -14,13 +14,17 @@
   let scrollPauseTimer: ReturnType<typeof setTimeout> | null = null;
   let lineEls = $state<(HTMLButtonElement | null)[]>([]);
   let lastFetchedId = $state<string | null>(null);
+  let lyricsSeq = 0;
 
   const track = $derived(playerStore.currentTrack);
 
   async function loadLyrics(forceRefresh = false) {
     const current = track;
+    const seq = ++lyricsSeq;
     if (!current) {
       lyrics = null;
+      loading = false;
+      error = null;
       return;
     }
     const targetId = current.id;
@@ -28,15 +32,15 @@
     error = null;
     try {
       const res = await api.getLyrics(current, forceRefresh);
-      if (playerStore.currentTrack?.id === targetId) {
+      if (seq === lyricsSeq && playerStore.currentTrack?.id === targetId) {
         lyrics = res;
       }
     } catch (err) {
-      if (playerStore.currentTrack?.id === targetId) {
+      if (seq === lyricsSeq && playerStore.currentTrack?.id === targetId) {
         error = String(err);
       }
     } finally {
-      if (playerStore.currentTrack?.id === targetId) {
+      if (seq === lyricsSeq && playerStore.currentTrack?.id === targetId) {
         loading = false;
       }
     }
@@ -51,7 +55,10 @@
       if (id) {
         void loadLyrics(false);
       } else {
+        lyricsSeq += 1;
         lyrics = null;
+        loading = false;
+        error = null;
       }
     }
   });
@@ -108,11 +115,19 @@
 
   async function nudgeOffset(deltaMs: number) {
     if (!lyrics || !track) return;
-    const next = deltaMs === 0 ? 0 : lyrics.offsetMs + deltaMs;
+    const targetTrackId = track.id;
+    const prevOffset = lyrics.offsetMs;
+    const next = deltaMs === 0 ? 0 : prevOffset + deltaMs;
+    lyrics = { ...lyrics, offsetMs: next };
     try {
-      const saved = await api.setLyricsOffset(track.id, next);
-      lyrics = { ...lyrics, offsetMs: saved };
+      const saved = await api.setLyricsOffset(targetTrackId, next);
+      if (playerStore.currentTrack?.id === targetTrackId && lyrics?.trackId === targetTrackId) {
+        lyrics = { ...lyrics, offsetMs: saved };
+      }
     } catch (err) {
+      if (playerStore.currentTrack?.id === targetTrackId && lyrics?.trackId === targetTrackId) {
+        lyrics = { ...lyrics, offsetMs: prevOffset };
+      }
       appStore.toast(`Failed to save lyrics offset: ${String(err)}`, "warning");
     }
   }

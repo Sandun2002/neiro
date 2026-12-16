@@ -24,6 +24,7 @@
   let query = $state("");
   let localResults = $state<LibrarySearchResult>({ tracks: [], playlists: [] });
   let inputEl = $state<HTMLInputElement | null>(null);
+  let listEl = $state<HTMLDivElement | null>(null);
   let selectedIndex = $state(0);
   let searchSeq = 0;
 
@@ -175,12 +176,59 @@
     }
     const seq = ++searchSeq;
     const timer = setTimeout(() => {
-      void api.searchLibrary(q).then((res) => {
-        if (seq !== searchSeq) return;
-        localResults = res;
-      });
+      void api
+        .searchLibrary(q)
+        .then((res) => {
+          if (seq !== searchSeq) return;
+          localResults = res;
+        })
+        .catch(() => {
+          if (seq === searchSeq) {
+            localResults = { tracks: [], playlists: [] };
+          }
+        });
     }, 120);
     return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!appStore.commandPaletteOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        return;
+      }
+      if (e.key === "ArrowDown" && selectableItems.length > 0) {
+        e.preventDefault();
+        selectedIndex = (selectedIndex + 1) % selectableItems.length;
+        return;
+      }
+      if (e.key === "ArrowUp" && selectableItems.length > 0) {
+        e.preventDefault();
+        selectedIndex = (selectedIndex - 1 + selectableItems.length) % selectableItems.length;
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const target = selectableItems[selectedIndex];
+        if (target) {
+          runAndClose(target.run);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  $effect(() => {
+    if (!appStore.commandPaletteOpen) return;
+    void selectedIndex;
+    queueMicrotask(() => {
+      listEl?.querySelector<HTMLElement>('[data-selected="true"]')?.scrollIntoView({
+        block: "nearest",
+      });
+    });
   });
 
   function close() {
@@ -197,6 +245,10 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="Command Palette"
+    tabindex="-1"
     class="fixed inset-0 z-[80] bg-black/55 backdrop-blur-sm grid place-items-start justify-center pt-[14vh] px-4"
     onclick={(e) => {
       if (e.target === e.currentTarget) close();
@@ -210,37 +262,13 @@
           bind:value={query}
           placeholder="Search YouTube Music, library, or run a command..."
           class="flex-1 bg-transparent text-sm text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none"
-          onkeydown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              close();
-              return;
-            }
-            if (e.key === "ArrowDown" && selectableItems.length > 0) {
-              e.preventDefault();
-              selectedIndex = (selectedIndex + 1) % selectableItems.length;
-              return;
-            }
-            if (e.key === "ArrowUp" && selectableItems.length > 0) {
-              e.preventDefault();
-              selectedIndex = (selectedIndex - 1 + selectableItems.length) % selectableItems.length;
-              return;
-            }
-            if (e.key === "Enter") {
-              e.preventDefault();
-              const target = selectableItems[selectedIndex];
-              if (target) {
-                runAndClose(target.run);
-              }
-            }
-          }}
         />
         <kbd class="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[var(--fg-2)]">
           ESC
         </kbd>
       </div>
 
-      <div class="max-h-[54vh] overflow-y-auto scroll-quiet p-2 space-y-3">
+      <div bind:this={listEl} class="max-h-[54vh] overflow-y-auto scroll-quiet p-2 space-y-3">
         {#if localResults.playlists.length > 0}
           <div>
             <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
@@ -250,6 +278,7 @@
               {@const idx = indexMap.get(`pl:${pl.id}`) ?? -1}
               <button
                 type="button"
+                data-selected={idx === selectedIndex}
                 onmouseenter={() => {
                   if (idx >= 0) selectedIndex = idx;
                 }}
@@ -274,6 +303,7 @@
               {@const idx = indexMap.get(`trk:${trk.id}`) ?? -1}
               <button
                 type="button"
+                data-selected={idx === selectedIndex}
                 onmouseenter={() => {
                   if (idx >= 0) selectedIndex = idx;
                 }}
@@ -297,6 +327,7 @@
             </div>
             <button
               type="button"
+              data-selected={idx === selectedIndex}
               onmouseenter={() => {
                 if (idx >= 0) selectedIndex = idx;
               }}
@@ -329,6 +360,7 @@
               {@const idx = indexMap.get(`act:${action.id}`) ?? -1}
               <button
                 type="button"
+                data-selected={idx === selectedIndex}
                 onmouseenter={() => {
                   if (idx >= 0) selectedIndex = idx;
                 }}

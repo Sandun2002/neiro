@@ -8,10 +8,8 @@
 
   $effect(() => {
     const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
-    if (appStore.ytmAccount.signedIn) {
-      void viewCache.loadYtmPlaylists(authKey);
-      void viewCache.loadYtmLiked(authKey);
-    }
+    void viewCache.loadYtmPlaylists(authKey);
+    void viewCache.loadYtmLiked(authKey);
   });
 
   const totalLikedCount = $derived(

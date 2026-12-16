@@ -23,11 +23,32 @@
   let tools = $state<ToolDiagnostics | null>(null);
 
   $effect(() => {
-    void api.getCacheStats().then((st) => {
-      cacheStats = st;
-    });
-    void api.checkTools().then((diag) => {
-      tools = diag;
+    void api
+      .getCacheStats()
+      .then((st) => {
+        cacheStats = st;
+      })
+      .catch(() => {});
+    void api
+      .checkTools()
+      .then((diag) => {
+        tools = diag;
+      })
+      .catch(() => {
+        tools = {
+          ytdlpAvailable: false,
+          ytdlpVersion: null,
+          ffmpegAvailable: false,
+          ffmpegVersion: null,
+        };
+      });
+  });
+
+  $effect(() => {
+    if (appStore.route.kind !== "settings" || !appStore.route.section) return;
+    const sectionId = `settings-${appStore.route.section}`;
+    queueMicrotask(() => {
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   });
 
@@ -89,10 +110,17 @@
   }
 
   async function onCookieFile(e: Event) {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    const inputEl = e.currentTarget as HTMLInputElement;
+    const file = inputEl.files?.[0];
     if (!file) return;
-    cookieInput = await file.text();
-    await importCookies();
+    try {
+      cookieInput = await file.text();
+      await importCookies();
+    } catch (err) {
+      appStore.toast(`Could not read cookie file: ${String(err)}`, "warning");
+    } finally {
+      inputEl.value = "";
+    }
   }
 
   async function refreshYtm() {
@@ -113,16 +141,22 @@
       const account = await api.disconnectYtmAccount();
       appStore.ytmAccount = account;
       appStore.toast("Disconnected YouTube Music account", "info");
+    } catch (err) {
+      appStore.toast(`Disconnect failed: ${String(err)}`, "warning");
     } finally {
       authBusy = false;
     }
   }
 
   async function pickDownloadDir() {
-    const dir = await api.chooseDownloadFolder();
-    if (dir) {
-      await appStore.updateSettings({ downloadDir: dir });
-      appStore.toast("Updated offline download folder", "success");
+    try {
+      const dir = await api.chooseDownloadFolder();
+      if (dir) {
+        await appStore.updateSettings({ downloadDir: dir });
+        appStore.toast("Updated offline download folder", "success");
+      }
+    } catch (err) {
+      appStore.toast(`Could not choose folder: ${String(err)}`, "warning");
     }
   }
 </script>
@@ -136,7 +170,7 @@
   </div>
 
   <!-- Appearance & Theme -->
-  <section class="glass-surface rounded-2xl p-5 space-y-5">
+  <section id="settings-appearance" class="glass-surface rounded-2xl p-5 space-y-5">
     <div>
       <h2 class="font-display text-base font-semibold text-[var(--fg-0)]">Appearance & Window</h2>
       <p class="text-xs text-[var(--fg-2)]">Theme archetypes, Windows 11 Mica translucency, and motion scaling.</p>
@@ -188,8 +222,9 @@
           min="0"
           max="359"
           value={s.accentHue ?? 172}
+          aria-label="Custom Accent Hue"
           oninput={(e) =>
-            void appStore.updateSettings({
+            appStore.updateSettingsDebounced({
               accentHue: Number((e.currentTarget as HTMLInputElement).value),
             })}
           class="neiro-range w-full"
@@ -207,8 +242,9 @@
           max="0.96"
           step="0.02"
           value={s.surfaceOpacity}
+          aria-label="Surface Opacity"
           oninput={(e) =>
-            void appStore.updateSettings({
+            appStore.updateSettingsDebounced({
               surfaceOpacity: Number((e.currentTarget as HTMLInputElement).value),
             })}
           class="neiro-range w-full"
@@ -226,8 +262,9 @@
           max="1.2"
           step="0.05"
           value={s.uiScale}
+          aria-label="UI Scale"
           oninput={(e) =>
-            void appStore.updateSettings({
+            appStore.updateSettingsDebounced({
               uiScale: Number((e.currentTarget as HTMLInputElement).value),
             })}
           class="neiro-range w-full"
@@ -304,7 +341,7 @@
   </section>
 
   <!-- YouTube Music & Premium -->
-  <section class="glass-surface rounded-2xl p-5 space-y-4">
+  <section id="settings-ytm" class="glass-surface rounded-2xl p-5 space-y-4">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 class="font-display text-base font-semibold text-[var(--fg-0)] flex items-center gap-2">
@@ -509,7 +546,7 @@
   </section>
 
   <!-- Audio & System -->
-  <section class="glass-surface rounded-2xl p-5 space-y-4">
+  <section id="settings-audio" class="glass-surface rounded-2xl p-5 space-y-4">
     <h2 class="font-display text-base font-semibold text-[var(--fg-0)]">Audio Pipeline & System</h2>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -618,9 +655,13 @@
           <button
             type="button"
             onclick={() =>
-              void appStore.updateSettings({ audioCacheMaxMb: capMb }).then(async () => {
-                cacheStats = await api.getCacheStats();
-              })}
+              void appStore
+                .updateSettings({ audioCacheMaxMb: capMb })
+                .then(() => api.getCacheStats())
+                .then((st) => {
+                  cacheStats = st;
+                })
+                .catch(() => {})}
             class="h-7 px-2.5 rounded-lg text-[11px] font-medium border transition {s.audioCacheMaxMb === capMb
               ? 'border-[var(--accent)] bg-[var(--glow)] text-[var(--fg-0)]'
               : 'border-[var(--border-subtle)] bg-black/25 text-[var(--fg-2)] hover:text-[var(--fg-0)]'}"

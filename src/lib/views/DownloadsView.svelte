@@ -11,10 +11,14 @@
   let confirmDeleteId = $state<string | null>(null);
 
   async function pickFolder() {
-    const dir = await api.chooseDownloadFolder();
-    if (dir) {
-      await appStore.updateSettings({ downloadDir: dir });
-      appStore.toast("Updated offline download folder", "success");
+    try {
+      const dir = await api.chooseDownloadFolder();
+      if (dir) {
+        await appStore.updateSettings({ downloadDir: dir });
+        appStore.toast("Updated offline download folder", "success");
+      }
+    } catch (err) {
+      appStore.toast(`Could not choose folder: ${String(err)}`, "warning");
     }
   }
 </script>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
   import TrackRow from "$lib/components/TrackRow.svelte";
   import { api } from "$lib/ipc";
@@ -15,11 +16,11 @@
 
   function loadPlaylist(id: string, force = false) {
     const seq = ++requestSeq;
-    const cached = viewCache.getPlaylist(id);
+    const cached = untrack(() => viewCache.getPlaylist(id));
     if (cached && !force) {
       loading = false;
       error = null;
-      if (cached.continuation && !viewCache.isPlaylistLoadingMore(id)) {
+      if (cached.continuation && !untrack(() => viewCache.isPlaylistLoadingMore(id))) {
         void viewCache.loadRemainingPlaylistPages(id);
       }
       return;
@@ -31,7 +32,7 @@
       .getRemotePlaylist(id)
       .then((res) => {
         viewCache.setPlaylist(id, res);
-        if (res.continuation) {
+        if (seq === requestSeq && id === browseId && res.continuation) {
           void viewCache.loadRemainingPlaylistPages(id);
         }
       })
@@ -46,7 +47,8 @@
   }
 
   $effect(() => {
-    loadPlaylist(browseId);
+    const id = browseId;
+    loadPlaylist(id);
   });
 
   function playAll(shuffle = false) {

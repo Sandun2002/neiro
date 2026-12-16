@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
   import MediaCard from "$lib/components/MediaCard.svelte";
   import TrackRow from "$lib/components/TrackRow.svelte";
@@ -16,7 +17,7 @@
   $effect(() => {
     const id = browseId;
     const seq = ++requestSeq;
-    if (viewCache.getArtist(id)) {
+    if (untrack(() => viewCache.getArtist(id))) {
       loading = false;
       error = null;
       return;

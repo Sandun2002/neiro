@@ -15,10 +15,8 @@
 
   $effect(() => {
     const authKey = `${appStore.ytmAccount.signedIn}:${appStore.ytmAccount.channelId ?? ""}`;
-    if (appStore.ytmAccount.signedIn) {
-      void viewCache.loadYtmPlaylists(authKey);
-      void viewCache.loadYtmLiked(authKey);
-    }
+    void viewCache.loadYtmPlaylists(authKey);
+    void viewCache.loadYtmLiked(authKey);
   });
 
   const combinedLikedTracks = $derived.by(() => {
@@ -56,10 +54,12 @@
 
   async function addManualFolder(e: SubmitEvent) {
     e.preventDefault();
-    if (!manualPath.trim()) return;
-    await libraryStore.addLocalFolder(manualPath);
-    manualPath = "";
-    showManualPath = false;
+    if (libraryStore.scanningLocal || !manualPath.trim()) return;
+    const ok = await libraryStore.addLocalFolder(manualPath);
+    if (ok) {
+      manualPath = "";
+      showManualPath = false;
+    }
   }
 </script>
 
@@ -348,9 +348,10 @@
             />
             <button
               type="submit"
-              class="h-9 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)]"
+              disabled={libraryStore.scanningLocal || !manualPath.trim()}
+              class="h-9 px-3.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] disabled:opacity-40 transition"
             >
-              Scan
+              {libraryStore.scanningLocal ? "Scanning..." : "Scan"}
             </button>
           </form>
         {/if}

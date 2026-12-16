@@ -8,6 +8,7 @@
   const track = $derived(playerStore.currentTrack);
   let isScrubbing = $state(false);
   let scrubValue = $state(0);
+  let ignoreNextChange = false;
   const displayTime = $derived(isScrubbing ? scrubValue : playerStore.currentTime);
   const progress = $derived(
     playerStore.duration > 0 ? Math.min(100, (displayTime / playerStore.duration) * 100) : 0
@@ -16,6 +17,25 @@
   const volumePercent = $derived(
     appStore.settings.muted ? 0 : Math.round(appStore.settings.volume * 100)
   );
+
+  $effect(() => {
+    if (!isScrubbing) return;
+    const commitScrub = () => {
+      if (!isScrubbing) return;
+      isScrubbing = false;
+      ignoreNextChange = true;
+      queueMicrotask(() => {
+        ignoreNextChange = false;
+      });
+      playerStore.seek(scrubValue);
+    };
+    window.addEventListener("pointerup", commitScrub);
+    window.addEventListener("pointercancel", commitScrub);
+    return () => {
+      window.removeEventListener("pointerup", commitScrub);
+      window.removeEventListener("pointercancel", commitScrub);
+    };
+  });
 
   function handleVolume(event: Event) {
     const target = event.currentTarget as HTMLInputElement;
@@ -169,6 +189,7 @@
           value={displayTime}
           disabled={!track}
           onpointerdown={() => {
+            ignoreNextChange = false;
             isScrubbing = true;
             scrubValue = playerStore.currentTime;
           }}
@@ -178,14 +199,13 @@
           }}
           onchange={(e) => {
             const v = Number((e.currentTarget as HTMLInputElement).value);
+            if (ignoreNextChange) {
+              ignoreNextChange = false;
+              isScrubbing = false;
+              return;
+            }
             isScrubbing = false;
             playerStore.seek(v);
-          }}
-          onpointerup={() => {
-            isScrubbing = false;
-          }}
-          onpointercancel={() => {
-            isScrubbing = false;
           }}
           aria-label="Seek"
           class="neiro-range w-full disabled:opacity-40"
