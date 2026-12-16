@@ -63,6 +63,7 @@ pub fn run() {
             app.manage(media_protocol::AudioBufferCache::default());
             app.manage(audio_cache::DiskAudioCache::new(app_data.join("audio-cache")));
             app.manage(DownloadManager::default());
+            app.manage(local::LocalScanLock::default());
             app.manage(PresenceManager::default());
             app.manage(AppLifecycle::default());
 
@@ -86,6 +87,8 @@ pub fn run() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                let scan_lock = app_handle.state::<local::LocalScanLock>();
+                let _guard = scan_lock.0.lock().await;
                 let scan_app = app_handle.clone();
                 if let Ok(Ok(summary)) = tokio::task::spawn_blocking(move || {
                     let db = scan_app.state::<Database>();
@@ -132,10 +135,8 @@ pub fn run() {
                         }
                         window::emit_window_state(app);
                         if !is_mini && !minimized {
-                            if let (Some(db), Some(bounds)) =
-                                (app.try_state::<Database>(), window::capture_window_bounds(&web_win))
-                            {
-                                let _ = db.save_window_state(&bounds);
+                            if let Some(bounds) = window::capture_window_bounds(&web_win) {
+                                window::schedule_bounds_save(app, bounds);
                             }
                         }
                     }
@@ -147,15 +148,14 @@ pub fn run() {
                         let is_mini = mgr.state.lock().map(|s| s.mini).unwrap_or(false);
                         let minimized = web_win.is_minimized().unwrap_or(false);
                         if !is_mini && !minimized {
-                            if let (Some(db), Some(bounds)) =
-                                (app.try_state::<Database>(), window::capture_window_bounds(&web_win))
-                            {
-                                let _ = db.save_window_state(&bounds);
+                            if let Some(bounds) = window::capture_window_bounds(&web_win) {
+                                window::schedule_bounds_save(app, bounds);
                             }
                         }
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
+                    window::flush_bounds_save(app);
                     let quitting = app
                         .try_state::<AppLifecycle>()
                         .map(|l| l.is_quitting())

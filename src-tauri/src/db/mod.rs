@@ -374,10 +374,10 @@ impl Database {
             "INSERT INTO window_state (id, x, y, width, height, maximized, updated_at)
              VALUES (1, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
-                x = excluded.x,
-                y = excluded.y,
-                width = excluded.width,
-                height = excluded.height,
+                x = CASE WHEN excluded.maximized = 1 THEN window_state.x ELSE excluded.x END,
+                y = CASE WHEN excluded.maximized = 1 THEN window_state.y ELSE excluded.y END,
+                width = CASE WHEN excluded.maximized = 1 THEN window_state.width ELSE excluded.width END,
+                height = CASE WHEN excluded.maximized = 1 THEN window_state.height ELSE excluded.height END,
                 maximized = excluded.maximized,
                 updated_at = excluded.updated_at",
             params![
@@ -644,40 +644,51 @@ impl Database {
         from_pos: i64,
         to_pos: i64,
     ) -> AppResult<PlaylistDetail> {
-        if from_pos != to_pos {
+        {
             let mut conn = self.lock()?;
             let tx = conn.transaction()?;
-            let track_id: String = tx
-                .query_row(
-                    "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? AND position = ?",
-                    params![playlist_id, from_pos],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| AppError::NotFound("source track position not found".into()))?;
+            let len: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?",
+                params![playlist_id],
+                |row| row.get(0),
+            )?;
+            if len == 0 {
+                return Err(AppError::NotFound("source track position not found".into()));
+            }
+            let to_pos = to_pos.clamp(0, len - 1);
+            if from_pos != to_pos {
+                let rowid: i64 = tx
+                    .query_row(
+                        "SELECT rowid FROM playlist_tracks WHERE playlist_id = ? AND position = ? LIMIT 1",
+                        params![playlist_id, from_pos],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| AppError::NotFound("source track position not found".into()))?;
 
-            if from_pos < to_pos {
+                if from_pos < to_pos {
+                    tx.execute(
+                        "UPDATE playlist_tracks SET position = position - 1
+                         WHERE playlist_id = ? AND position > ? AND position <= ? AND rowid != ?",
+                        params![playlist_id, from_pos, to_pos, rowid],
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE playlist_tracks SET position = position + 1
+                         WHERE playlist_id = ? AND position >= ? AND position < ? AND rowid != ?",
+                        params![playlist_id, to_pos, from_pos, rowid],
+                    )?;
+                }
+
                 tx.execute(
-                    "UPDATE playlist_tracks SET position = position - 1
-                     WHERE playlist_id = ? AND position > ? AND position <= ?",
-                    params![playlist_id, from_pos, to_pos],
+                    "UPDATE playlist_tracks SET position = ? WHERE rowid = ?",
+                    params![to_pos, rowid],
                 )?;
-            } else {
                 tx.execute(
-                    "UPDATE playlist_tracks SET position = position + 1
-                     WHERE playlist_id = ? AND position >= ? AND position < ?",
-                    params![playlist_id, to_pos, from_pos],
+                    "UPDATE playlists SET updated_at = ? WHERE id = ?",
+                    params![Utc::now().timestamp_millis(), playlist_id],
                 )?;
             }
-
-            tx.execute(
-                "UPDATE playlist_tracks SET position = ? WHERE playlist_id = ? AND track_id = ? AND position = ?",
-                params![to_pos, playlist_id, track_id, from_pos],
-            )?;
-            tx.execute(
-                "UPDATE playlists SET updated_at = ? WHERE id = ?",
-                params![Utc::now().timestamp_millis(), playlist_id],
-            )?;
             tx.commit()?;
         }
         self.get_playlist(playlist_id)
@@ -803,32 +814,46 @@ impl Database {
                 playlists: self.list_playlists()?,
             });
         }
-        let pattern = format!("%{}%", q.to_lowercase());
+        let q_lower = q.to_lowercase();
         let conn = self.lock()?;
 
         let mut tracks = Vec::new();
         let mut track_stmt = conn.prepare(
-            "SELECT json FROM tracks
-             WHERE lower(title) LIKE ?1 OR lower(artist) LIKE ?1 OR lower(COALESCE(album, '')) LIKE ?1
-             ORDER BY updated_at DESC
-             LIMIT 50",
+            "SELECT title, artist, album, json FROM tracks ORDER BY updated_at DESC",
         )?;
-        for row in track_stmt.query_map(params![pattern], |r| r.get::<_, String>(0))? {
-            if let Ok(json) = row {
-                if let Ok(t) = serde_json::from_str::<Track>(&json) {
-                    tracks.push(t);
+        for row in track_stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })? {
+            if let Ok((title, artist, album, json)) = row {
+                let matched = title.to_lowercase().contains(&q_lower)
+                    || artist.to_lowercase().contains(&q_lower)
+                    || album
+                        .as_deref()
+                        .map(|a| a.to_lowercase().contains(&q_lower))
+                        .unwrap_or(false);
+                if matched {
+                    if let Ok(t) = serde_json::from_str::<Track>(&json) {
+                        tracks.push(t);
+                        if tracks.len() >= 50 {
+                            break;
+                        }
+                    }
                 }
             }
         }
 
+        let mut local_count = 0usize;
         let mut local_stmt = conn.prepare(
             "SELECT id, path, title, artist, album, duration_ms, cover
              FROM local_tracks
-             WHERE lower(title) LIKE ?1 OR lower(artist) LIKE ?1 OR lower(COALESCE(album, '')) LIKE ?1
-             ORDER BY added_at DESC
-             LIMIT 50",
+             ORDER BY added_at DESC",
         )?;
-        for row in local_stmt.query_map(params![pattern], |r| {
+        for row in local_stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -840,7 +865,13 @@ impl Database {
             ))
         })? {
             if let Ok((id, path, title, artist, album, duration_ms, cover)) = row {
-                if !tracks.iter().any(|t| t.id == id) {
+                let matched = title.to_lowercase().contains(&q_lower)
+                    || artist.to_lowercase().contains(&q_lower)
+                    || album
+                        .as_deref()
+                        .map(|a| a.to_lowercase().contains(&q_lower))
+                        .unwrap_or(false);
+                if matched && !tracks.iter().any(|t| t.id == id) {
                     let cover_url = cover.map(|_| crate::media_protocol::media_url("cover", &id));
                     tracks.push(Track {
                         id: id.clone(),
@@ -857,13 +888,17 @@ impl Database {
                         is_local: true,
                         local_path: Some(path),
                     });
+                    local_count += 1;
+                    if local_count >= 50 {
+                        break;
+                    }
                 }
             }
         }
 
         let playlists = Self::list_playlists_conn(&conn)?
             .into_iter()
-            .filter(|p| p.name.to_lowercase().contains(&q.to_lowercase()))
+            .filter(|p| p.name.to_lowercase().contains(&q_lower))
             .collect();
 
         Ok(LibrarySearchResult { tracks, playlists })
@@ -1224,8 +1259,16 @@ impl Database {
         Ok(map)
     }
 
-    pub fn upsert_local_track(&self, rec: &LocalTrackRecord) -> AppResult<()> {
+    pub fn upsert_local_track(&self, rec: &LocalTrackRecord) -> AppResult<Option<String>> {
         let conn = self.lock()?;
+        let old_cover: Option<String> = conn
+            .query_row(
+                "SELECT cover FROM local_tracks WHERE path = ?",
+                params![rec.path],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
         let now = Utc::now().timestamp_millis();
         conn.execute(
             "INSERT INTO local_tracks (id, path, folder, title, artist, album, duration_ms, cover, format, size, mtime, added_at)
@@ -1255,7 +1298,8 @@ impl Database {
                 now,
             ],
         )?;
-        Ok(())
+        let stale_cover = old_cover.filter(|prev| rec.cover.as_ref() != Some(prev));
+        Ok(stale_cover)
     }
 
     pub fn delete_local_tracks_by_paths(&self, paths: &[String]) -> AppResult<(usize, Vec<String>)> {
@@ -1372,6 +1416,35 @@ impl Database {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn update_download_if_exists(&self, item: &DownloadItem) -> AppResult<bool> {
+        let conn = self.lock()?;
+        let track_json = serde_json::to_string(&item.track)?;
+        let rows = conn.execute(
+            "UPDATE downloads SET
+                track_json = ?,
+                format = ?,
+                quality = ?,
+                state = ?,
+                progress = ?,
+                path = ?,
+                error = ?,
+                updated_at = ?
+             WHERE id = ?",
+            params![
+                track_json,
+                item.format,
+                item.quality,
+                item.state,
+                item.progress,
+                item.path.as_deref(),
+                item.error.as_deref(),
+                item.updated_at,
+                item.id,
+            ],
+        )?;
+        Ok(rows > 0)
     }
 
     pub fn delete_download(&self, id: &str) -> AppResult<Option<String>> {

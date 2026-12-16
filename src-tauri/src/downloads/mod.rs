@@ -8,6 +8,8 @@ use chrono::Utc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::Notify;
+use uuid::Uuid;
 
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
@@ -17,33 +19,40 @@ use crate::ytmusic::YtMusicService;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+type DownloadHandle = (Arc<AtomicBool>, Arc<Notify>);
+
 #[derive(Default)]
 pub struct DownloadManager {
-    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    active: Mutex<HashMap<String, DownloadHandle>>,
 }
 
 impl DownloadManager {
     pub fn cancel(&self, id: &str) {
         if let Ok(guard) = self.active.lock() {
-            if let Some(flag) = guard.get(id) {
+            if let Some((flag, notify)) = guard.get(id) {
                 flag.store(true, Ordering::Relaxed);
+                notify.notify_waiters();
             }
         }
     }
 
-    fn register(&self, id: &str) -> Arc<AtomicBool> {
+    fn register(&self, id: &str) -> DownloadHandle {
         let flag = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
         if let Ok(mut guard) = self.active.lock() {
-            if let Some(prev) = guard.insert(id.to_string(), flag.clone()) {
-                prev.store(true, Ordering::Relaxed);
+            if let Some((prev_flag, prev_notify)) = guard.insert(id.to_string(), (flag.clone(), notify.clone())) {
+                prev_flag.store(true, Ordering::Relaxed);
+                prev_notify.notify_waiters();
             }
         }
-        flag
+        (flag, notify)
     }
 
-    fn unregister(&self, id: &str) {
+    fn unregister(&self, id: &str, flag: &Arc<AtomicBool>) {
         if let Ok(mut guard) = self.active.lock() {
-            guard.remove(id);
+            if guard.get(id).is_some_and(|(cur, _)| Arc::ptr_eq(cur, flag)) {
+                guard.remove(id);
+            }
         }
     }
 }
@@ -127,12 +136,12 @@ pub async fn start_download(
     let _ = app.emit("neiro:download-update", &initial);
 
     let manager = app.state::<DownloadManager>();
-    let cancel_flag = manager.register(&track.id);
+    let (cancel_flag, cancel_notify) = manager.register(&track.id);
 
     let app_clone = app.clone();
     let item_clone = initial.clone();
     tauri::async_runtime::spawn(async move {
-        run_download_job(app_clone, item_clone, dir, cancel_flag).await;
+        run_download_job(app_clone, item_clone, dir, cancel_flag, cancel_notify).await;
     });
 
     Ok(initial)
@@ -143,33 +152,39 @@ async fn run_download_job(
     mut item: DownloadItem,
     dir: PathBuf,
     cancel_flag: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
 ) {
-    let result = execute_download(&app, &mut item, &dir, &cancel_flag).await;
+    let result = execute_download(&app, &mut item, &dir, &cancel_flag, &cancel_notify).await;
 
     let db = app.state::<Database>();
     let manager = app.state::<DownloadManager>();
-    manager.unregister(&item.id);
+    manager.unregister(&item.id, &cancel_flag);
 
-    match result {
-        Ok(final_path) => {
-            item.state = "completed".to_string();
-            item.progress = 1.0;
-            item.path = Some(final_path.to_string_lossy().into_owned());
-            item.error = None;
+    if cancel_flag.load(Ordering::Relaxed) {
+        if let Ok(ref final_path) = result {
+            let _ = tokio::fs::remove_file(final_path).await;
         }
-        Err(e) => {
-            if cancel_flag.load(Ordering::Relaxed) {
-                item.state = "cancelled".to_string();
+        item.state = "cancelled".to_string();
+        item.path = None;
+        item.error = None;
+    } else {
+        match result {
+            Ok(final_path) => {
+                item.state = "completed".to_string();
+                item.progress = 1.0;
+                item.path = Some(final_path.to_string_lossy().into_owned());
                 item.error = None;
-            } else {
+            }
+            Err(e) => {
                 item.state = "failed".to_string();
                 item.error = Some(e.to_string());
             }
         }
     }
     item.updated_at = Utc::now().timestamp_millis();
-    let _ = db.upsert_download(&item);
-    let _ = app.emit("neiro:download-update", &item);
+    if db.update_download_if_exists(&item).unwrap_or(false) {
+        let _ = app.emit("neiro:download-update", &item);
+    }
 }
 
 async fn execute_download(
@@ -177,6 +192,7 @@ async fn execute_download(
     item: &mut DownloadItem,
     dir: &Path,
     cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
 ) -> AppResult<PathBuf> {
     let db = app.state::<Database>();
     let ytm = app.state::<YtMusicService>();
@@ -211,7 +227,8 @@ async fn execute_download(
         _ => "m4a",
     };
 
-    let part_path = dir.join(format!("{}.{}.part", base_name, item.id));
+    let job_uuid = Uuid::new_v4();
+    let part_path = dir.join(format!("{}.{}.part", base_name, job_uuid));
     let res = execute_download_inner(
         app,
         item,
@@ -222,6 +239,7 @@ async fn execute_download(
         source_ext,
         &info,
         cancel_flag,
+        cancel_notify,
     )
     .await;
     if res.is_err() {
@@ -230,6 +248,7 @@ async fn execute_download(
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_download_inner(
     app: &AppHandle,
     item: &mut DownloadItem,
@@ -240,6 +259,7 @@ async fn execute_download_inner(
     source_ext: &str,
     info: &crate::models::StreamInfo,
     cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
 ) -> AppResult<PathBuf> {
     let db = app.state::<Database>();
     let ytm = app.state::<YtMusicService>();
@@ -288,13 +308,21 @@ async fn execute_download_inner(
                 last_emit = Instant::now();
                 item.progress = pct;
                 item.updated_at = Utc::now().timestamp_millis();
-                let _ = db.upsert_download(item);
-                let _ = app.emit("neiro:download-update", &*item);
+                if db.update_download_if_exists(item).unwrap_or(false) {
+                    let _ = app.emit("neiro:download-update", &*item);
+                } else {
+                    drop(file);
+                    return Err(AppError::Internal("cancelled".into()));
+                }
             }
         }
     }
     file.flush().await?;
     drop(file);
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(AppError::Internal("cancelled".into()));
+    }
 
     let final_ext = match item.format.as_str() {
         "mp3" => "mp3",
@@ -307,21 +335,35 @@ async fn execute_download_inner(
         item.state = "converting".to_string();
         item.progress = 0.99;
         item.updated_at = Utc::now().timestamp_millis();
-        let _ = db.upsert_download(item);
-        let _ = app.emit("neiro:download-update", &*item);
+        if db.update_download_if_exists(item).unwrap_or(false) {
+            let _ = app.emit("neiro:download-update", &*item);
+        } else {
+            return Err(AppError::Internal("cancelled".into()));
+        }
 
-        transcode_with_ffmpeg(
+        if let Err(e) = transcode_with_ffmpeg(
             part_path,
             &final_path,
             &item.format,
             &item.track.title,
             artist_name,
             item.track.album.as_ref().map(|a| a.name.as_str()),
+            cancel_flag,
+            cancel_notify,
         )
-        .await?;
+        .await
+        {
+            let _ = tokio::fs::remove_file(&final_path).await;
+            return Err(e);
+        }
         let _ = tokio::fs::remove_file(part_path).await;
     } else {
         tokio::fs::rename(part_path, &final_path).await?;
+    }
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        let _ = tokio::fs::remove_file(&final_path).await;
+        return Err(AppError::Internal("cancelled".into()));
     }
 
     Ok(final_path)
@@ -357,6 +399,7 @@ fn unique_dest_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
     dir.join(format!("{base}-{}.{}", Utc::now().timestamp(), ext))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn transcode_with_ffmpeg(
     input: &Path,
     output: &Path,
@@ -364,9 +407,17 @@ async fn transcode_with_ffmpeg(
     title: &str,
     artist: &str,
     album: Option<&str>,
+    cancel_flag: &AtomicBool,
+    cancel_notify: &Notify,
 ) -> AppResult<()> {
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(AppError::Internal("cancelled".into()));
+    }
+
     let mut cmd = Command::new("ffmpeg");
     cmd.kill_on_drop(true);
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -385,14 +436,38 @@ async fn transcode_with_ffmpeg(
     }
     cmd.arg(output);
 
-    let out = tokio::time::timeout(Duration::from_secs(120), cmd.output())
-        .await
-        .map_err(|_| AppError::Internal("ffmpeg conversion timed out after 120s".into()))?
-        .map_err(|e| {
-            AppError::Internal(format!(
-                "failed to run ffmpeg (ensure ffmpeg is installed or use Original format): {e}"
-            ))
-        })?;
+    let child = cmd.spawn().map_err(|e| {
+        AppError::Internal(format!(
+            "failed to run ffmpeg (ensure ffmpeg is installed or use Original format): {e}"
+        ))
+    })?;
+
+    let wait_future = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output());
+    let cancel_future = async {
+        loop {
+            let notified = cancel_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if cancel_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            notified.await;
+        }
+    };
+
+    let out = tokio::select! {
+        _ = cancel_future => {
+            return Err(AppError::Internal("cancelled".into()));
+        }
+        res = wait_future => {
+            res.map_err(|_| AppError::Internal("ffmpeg conversion timed out after 120s".into()))?
+                .map_err(|e| {
+                    AppError::Internal(format!(
+                        "failed to run ffmpeg (ensure ffmpeg is installed or use Original format): {e}"
+                    ))
+                })?
+        }
+    };
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let tail = stderr.lines().last().unwrap_or("ffmpeg conversion failed");

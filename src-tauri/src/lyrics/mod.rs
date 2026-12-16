@@ -87,34 +87,46 @@ pub async fn fetch_lyrics(
         .filter(|s| !s.is_empty());
     let duration_secs = track.duration_ms.map(|ms| (ms as f64 / 1000.0).round() as i64);
 
+    let mut any_provider_error = false;
+
     // Source 1: LRCLIB exact match, then search fallback
-    if let Some(mut res) =
-        query_lrclib(client, &track.id, &title, artist, album, duration_secs).await
-    {
-        res.offset_ms = preserved_offset;
-        db.save_lyrics_cache(&res)?;
-        return Ok(res);
+    match query_lrclib(client, &track.id, &title, artist, album, duration_secs).await {
+        Ok(Some(mut res)) => {
+            res.offset_ms = preserved_offset;
+            db.save_lyrics_cache(&res)?;
+            return Ok(res);
+        }
+        Ok(None) => {}
+        Err(_) => {
+            any_provider_error = true;
+        }
     }
 
     // Source 2: YouTube Music fallback for YTM tracks
     if track.provider == "ytmusic" && !track.provider_id.is_empty() {
         let cookies = db.get_ytm_cookies().unwrap_or_default();
         let account = db.get_ytm_account_status().unwrap_or_default();
-        if let Ok(Some(plain_text)) = client
+        match client
             .fetch_ytm_lyrics(&track.provider_id, &cookies, &account)
             .await
         {
-            let res = LyricsResult {
-                track_id: track.id.clone(),
-                source: Some("YouTube Music".to_string()),
-                kind: "plain".to_string(),
-                lines: Vec::new(),
-                plain: Some(plain_text),
-                offset_ms: preserved_offset,
-                fetched_at: now,
-            };
-            db.save_lyrics_cache(&res)?;
-            return Ok(res);
+            Ok(Some(plain_text)) => {
+                let res = LyricsResult {
+                    track_id: track.id.clone(),
+                    source: Some("YouTube Music".to_string()),
+                    kind: "plain".to_string(),
+                    lines: Vec::new(),
+                    plain: Some(plain_text),
+                    offset_ms: preserved_offset,
+                    fetched_at: now,
+                };
+                db.save_lyrics_cache(&res)?;
+                return Ok(res);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                any_provider_error = true;
+            }
         }
     }
 
@@ -127,7 +139,9 @@ pub async fn fetch_lyrics(
         offset_ms: preserved_offset,
         fetched_at: now,
     };
-    db.save_lyrics_cache(&empty)?;
+    if !any_provider_error {
+        db.save_lyrics_cache(&empty)?;
+    }
     Ok(empty)
 }
 
@@ -138,50 +152,79 @@ async fn query_lrclib(
     artist: &str,
     album: Option<&str>,
     duration_secs: Option<i64>,
-) -> Option<LyricsResult> {
-    let mut url = url::Url::parse("https://lrclib.net/api/get").ok()?;
-    {
-        let mut qp = url.query_pairs_mut();
-        qp.append_pair("track_name", title);
-        qp.append_pair("artist_name", artist);
-        if let Some(alb) = album {
-            qp.append_pair("album_name", alb);
-        }
-        if let Some(dur) = duration_secs {
-            if dur > 0 {
-                qp.append_pair("duration", &dur.to_string());
+) -> Result<Option<LyricsResult>, String> {
+    let url = {
+        let mut url = url::Url::parse("https://lrclib.net/api/get").map_err(|e| e.to_string())?;
+        {
+            let mut qp = url.query_pairs_mut();
+            qp.append_pair("track_name", title);
+            qp.append_pair("artist_name", artist);
+            if let Some(alb) = album {
+                qp.append_pair("album_name", alb);
+            }
+            if let Some(dur) = duration_secs {
+                if dur > 0 {
+                    qp.append_pair("duration", &dur.to_string());
+                }
             }
         }
-    }
+        url
+    };
 
-    if let Ok(resp) = client
+    let mut get_errored = false;
+    match client
         .http
         .get(url)
         .header("User-Agent", LRCLIB_USER_AGENT)
         .send()
         .await
     {
-        if resp.status().is_success() {
-            if let Ok(entry) = resp.json::<LrclibEntry>().await {
-                if let Some(result) = entry_to_result(track_id, entry) {
-                    if result.kind == "synced" || result.kind == "instrumental" {
-                        return Some(result);
-                    }
-                    // Keep plain hit as fallback if search also has no synced lyrics
-                    if let Some(searched) =
-                        search_lrclib(client, track_id, title, artist, duration_secs).await
-                    {
-                        if searched.kind == "synced" {
-                            return Some(searched);
+        Ok(resp) => {
+            if resp.status().is_success() {
+                match resp.json::<LrclibEntry>().await {
+                    Ok(entry) => {
+                        if let Some(result) = entry_to_result(track_id, entry) {
+                            if result.kind == "synced" || result.kind == "instrumental" {
+                                return Ok(Some(result));
+                            }
+                            // Only override an exact /api/get plain match if search finds a synced
+                            // candidate matching both title and artist.
+                            if let Ok(Some(searched)) =
+                                search_lrclib(client, track_id, title, artist, duration_secs, true)
+                                    .await
+                            {
+                                if searched.kind == "synced" {
+                                    return Ok(Some(searched));
+                                }
+                            }
+                            return Ok(Some(result));
                         }
                     }
-                    return Some(result);
+                    Err(e) => {
+                        get_errored = true;
+                        let _ = e;
+                    }
                 }
+            } else if resp.status() != reqwest::StatusCode::NOT_FOUND {
+                get_errored = true;
             }
+        }
+        Err(_) => {
+            get_errored = true;
         }
     }
 
-    search_lrclib(client, track_id, title, artist, duration_secs).await
+    match search_lrclib(client, track_id, title, artist, duration_secs, false).await {
+        Ok(Some(res)) => Ok(Some(res)),
+        Ok(None) => {
+            if get_errored {
+                Err("lrclib /api/get failed".to_string())
+            } else {
+                Ok(None)
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 async fn search_lrclib(
@@ -190,8 +233,9 @@ async fn search_lrclib(
     title: &str,
     artist: &str,
     duration_secs: Option<i64>,
-) -> Option<LyricsResult> {
-    let mut url = url::Url::parse("https://lrclib.net/api/search").ok()?;
+    require_artist_match: bool,
+) -> Result<Option<LyricsResult>, String> {
+    let mut url = url::Url::parse("https://lrclib.net/api/search").map_err(|e| e.to_string())?;
     let q = if artist.eq_ignore_ascii_case("Unknown Artist") {
         title.to_string()
     } else {
@@ -205,16 +249,76 @@ async fn search_lrclib(
         .header("User-Agent", LRCLIB_USER_AGENT)
         .send()
         .await
-        .ok()?;
+        .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return None;
+        return Err(format!("lrclib search HTTP {}", resp.status()));
     }
 
-    let entries = resp.json::<Vec<LrclibEntry>>().await.ok()?;
-    let title_lower = title.to_ascii_lowercase();
-    let artist_lower = artist.to_ascii_lowercase();
+    let entries = resp
+        .json::<Vec<LrclibEntry>>()
+        .await
+        .map_err(|e| e.to_string())?;
 
-    let best = entries
+    let Some(best) = select_best_lrclib_candidate(
+        entries,
+        title,
+        artist,
+        duration_secs,
+        require_artist_match,
+    ) else {
+        return Ok(None);
+    };
+
+    Ok(entry_to_result(track_id, best))
+}
+
+fn title_matches(candidate: &str, target_lower: &str) -> bool {
+    let cand_clean = clean_title(candidate).to_lowercase();
+    let cand_norm = cand_clean.trim();
+    let targ_norm = target_lower.trim();
+    if cand_norm.is_empty() || targ_norm.is_empty() {
+        return false;
+    }
+    if cand_norm == targ_norm || cand_norm.contains(targ_norm) || targ_norm.contains(cand_norm) {
+        return true;
+    }
+    let cand_tokens: std::collections::HashSet<&str> = cand_norm
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let targ_tokens: std::collections::HashSet<&str> = targ_norm
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if cand_tokens.is_empty() || targ_tokens.is_empty() {
+        return false;
+    }
+    let inter = cand_tokens.intersection(&targ_tokens).count();
+    let denom = cand_tokens.len().max(targ_tokens.len());
+    (inter as f64 / denom as f64) >= 0.6
+}
+
+fn artist_matches(candidate: &str, target_lower: &str) -> bool {
+    let cand_norm = candidate.trim().to_lowercase();
+    let targ_norm = target_lower.trim();
+    if cand_norm.is_empty() || targ_norm.is_empty() {
+        return false;
+    }
+    cand_norm == targ_norm || cand_norm.contains(targ_norm) || targ_norm.contains(&cand_norm)
+}
+
+fn select_best_lrclib_candidate(
+    entries: Vec<LrclibEntry>,
+    title: &str,
+    artist: &str,
+    duration_secs: Option<i64>,
+    require_artist_match: bool,
+) -> Option<LrclibEntry> {
+    let title_lower = clean_title(title).to_lowercase();
+    let artist_lower = artist.trim().to_lowercase();
+    let known_artist = !artist_lower.is_empty() && artist_lower != "unknown artist";
+
+    entries
         .into_iter()
         .filter(|e| {
             let has_text = e
@@ -235,6 +339,24 @@ async fn search_lrclib(
                     return false;
                 }
             }
+            let title_ok = e
+                .track_name
+                .as_deref()
+                .map(|t| title_matches(t, &title_lower))
+                .unwrap_or(false);
+            if !title_ok {
+                return false;
+            }
+            if require_artist_match && known_artist {
+                let artist_ok = e
+                    .artist_name
+                    .as_deref()
+                    .map(|a| artist_matches(a, &artist_lower))
+                    .unwrap_or(false);
+                if !artist_ok {
+                    return false;
+                }
+            }
             true
         })
         .max_by_key(|e| {
@@ -244,30 +366,38 @@ async fn search_lrclib(
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false)
             {
-                100
+                25
             } else {
                 0
             };
             let title_match = e
                 .track_name
                 .as_deref()
-                .map(|t| t.to_ascii_lowercase().contains(&title_lower))
-                .unwrap_or(false) as i32
-                * 20;
-            let artist_match = e
-                .artist_name
-                .as_deref()
-                .map(|a| a.to_ascii_lowercase().contains(&artist_lower))
-                .unwrap_or(false) as i32
-                * 15;
+                .map(|t| {
+                    let clean = clean_title(t).to_lowercase();
+                    if clean == title_lower {
+                        80
+                    } else if title_matches(t, &title_lower) {
+                        60
+                    } else {
+                        0
+                    }
+                })
+                .unwrap_or(0);
+            let artist_match = if known_artist {
+                e.artist_name
+                    .as_deref()
+                    .map(|a| if artist_matches(a, &artist_lower) { 40 } else { 0 })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             let dur_penalty = match (duration_secs, e.duration) {
                 (Some(t), Some(c)) => -(c.round() as i64 - t).abs() as i32,
                 _ => 0,
             };
             synced_bonus + title_match + artist_match + dur_penalty
-        })?;
-
-    entry_to_result(track_id, best)
+        })
 }
 
 fn entry_to_result(track_id: &str, entry: LrclibEntry) -> Option<LyricsResult> {

@@ -1,7 +1,10 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewWindow};
 
+use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{WindowBounds, WindowRuntimeState};
 
@@ -15,6 +18,8 @@ pub const MINI_HEIGHT: f64 = 120.0;
 pub struct WindowManager {
     pub state: Mutex<WindowRuntimeState>,
     pub normal_bounds: Mutex<Option<WindowBounds>>,
+    pub pending_bounds: Mutex<Option<WindowBounds>>,
+    pub debounce_seq: AtomicU64,
 }
 
 impl Default for WindowManager {
@@ -22,6 +27,8 @@ impl Default for WindowManager {
         Self {
             state: Mutex::new(WindowRuntimeState::default()),
             normal_bounds: Mutex::new(None),
+            pending_bounds: Mutex::new(None),
+            debounce_seq: AtomicU64::new(0),
         }
     }
 }
@@ -82,14 +89,102 @@ pub fn restore_window_bounds(window: &WebviewWindow, bounds: &WindowBounds) {
     let height = bounds.height.max(MAIN_MIN_HEIGHT as u32) as f64;
     let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
 
+    let mut positioned = false;
     if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
-        if (-32000..=32000).contains(&x) && (-32000..=32000).contains(&y) {
-            let _ = window.set_position(Position::Logical(LogicalPosition::new(x as f64, y as f64)));
+        if (-31999..=32000).contains(&x) && (-31999..=32000).contains(&y) {
+            let win_left = x as f64;
+            let win_top = y as f64;
+            let win_right = win_left + width;
+            let win_bottom = win_top + height;
+
+            let visible_on_monitor = window
+                .available_monitors()
+                .ok()
+                .map(|monitors| {
+                    if monitors.is_empty() {
+                        return true;
+                    }
+                    monitors.iter().any(|m| {
+                        let scale = m.scale_factor();
+                        let wa = m.work_area();
+                        let m_left = wa.position.x as f64 / scale;
+                        let m_top = wa.position.y as f64 / scale;
+                        let m_right = m_left + (wa.size.width as f64 / scale);
+                        let m_bottom = m_top + (wa.size.height as f64 / scale);
+                        let overlap_x = (win_right.min(m_right) - win_left.max(m_left)).max(0.0);
+                        let overlap_y = (win_bottom.min(m_bottom) - win_top.max(m_top)).max(0.0);
+                        overlap_x >= 48.0 && overlap_y >= 48.0
+                    })
+                })
+                .unwrap_or(true);
+
+            if visible_on_monitor {
+                let _ = window.set_position(Position::Logical(LogicalPosition::new(win_left, win_top)));
+                positioned = true;
+            }
         }
+    }
+    if !positioned && (bounds.x.is_some() || bounds.y.is_some()) {
+        let _ = window.center();
     }
 
     if bounds.maximized {
         let _ = window.maximize();
+    }
+}
+
+pub fn schedule_bounds_save(app: &AppHandle, bounds: WindowBounds) {
+    if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
+        if x <= -32000 || y <= -32000 {
+            return;
+        }
+    }
+    let Some(mgr) = app.try_state::<WindowManager>() else {
+        return;
+    };
+    if let Ok(mut pending) = mgr.pending_bounds.lock() {
+        *pending = Some(bounds);
+    }
+    let seq = mgr.debounce_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let Some(mgr) = app_handle.try_state::<WindowManager>() else {
+            return;
+        };
+        if mgr.debounce_seq.load(Ordering::Relaxed) != seq {
+            return;
+        }
+        let next = mgr
+            .pending_bounds
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(b) = next {
+            let db_app = app_handle.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(db) = db_app.try_state::<Database>() {
+                    let _ = db.save_window_state(&b);
+                }
+            })
+            .await;
+        }
+    });
+}
+
+pub fn flush_bounds_save(app: &AppHandle) {
+    let Some(mgr) = app.try_state::<WindowManager>() else {
+        return;
+    };
+    let next = mgr
+        .pending_bounds
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    if let Some(b) = next {
+        if let Some(db) = app.try_state::<Database>() {
+            let _ = db.save_window_state(&b);
+        }
     }
 }
 
@@ -133,20 +228,38 @@ pub fn set_mini_mode(app: &AppHandle, enable: bool) -> AppResult<WindowRuntimeSt
     }
 
     if enable {
-        if let Some(bounds) = capture_window_bounds(&window) {
+        let was_maximized = window.is_maximized().unwrap_or(false);
+        let captured = if was_maximized {
+            app.try_state::<Database>()
+                .and_then(|db| db.get_window_state().ok().flatten())
+                .map(|mut b| {
+                    b.maximized = true;
+                    b
+                })
+                .or_else(|| capture_window_bounds(&window))
+        } else {
+            capture_window_bounds(&window)
+        };
+        if let Some(bounds) = captured {
             if let Ok(mut saved) = mgr.normal_bounds.lock() {
                 *saved = Some(bounds);
             }
         }
-        if window.is_maximized().unwrap_or(false) {
+        if let Ok(mut state) = mgr.state.lock() {
+            state.mini = true;
+        }
+        if was_maximized {
             let _ = window.unmaximize();
         }
-        window
+        if let Err(e) = window
             .set_min_size(Some(Size::Logical(LogicalSize::new(MINI_WIDTH, MINI_HEIGHT))))
-            .map_err(|e| AppError::Window(e.to_string()))?;
-        window
-            .set_size(Size::Logical(LogicalSize::new(MINI_WIDTH, MINI_HEIGHT)))
-            .map_err(|e| AppError::Window(e.to_string()))?;
+            .and_then(|_| window.set_size(Size::Logical(LogicalSize::new(MINI_WIDTH, MINI_HEIGHT))))
+        {
+            if let Ok(mut state) = mgr.state.lock() {
+                state.mini = false;
+            }
+            return Err(AppError::Window(e.to_string()));
+        }
         let _ = window.set_resizable(false);
         let _ = window.set_always_on_top(true);
     } else {
@@ -177,7 +290,11 @@ pub fn set_mini_mode(app: &AppHandle, enable: bool) -> AppResult<WindowRuntimeSt
             .lock()
             .map_err(|_| AppError::Internal("window state lock poisoned".into()))?;
         state.mini = enable;
-        state.maximized = window.is_maximized().unwrap_or(false);
+        state.maximized = if enable {
+            false
+        } else {
+            window.is_maximized().unwrap_or(false)
+        };
         state.clone()
     };
 

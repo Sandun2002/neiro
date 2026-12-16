@@ -291,6 +291,23 @@ pub async fn provider_radio(
     ytm.radio(&db, &video_id).await
 }
 
+fn mime_for_audio_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp3") => "audio/mpeg",
+        Some("flac") => "audio/flac",
+        Some("webm") | Some("opus") => "audio/webm",
+        Some("ogg") => "audio/ogg",
+        Some("wav") => "audio/wav",
+        Some("m4a") | Some("mp4") | Some("aac") => "audio/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
 #[tauri::command]
 pub async fn player_resolve_stream(
     db: State<'_, Database>,
@@ -303,7 +320,7 @@ pub async fn player_resolve_stream(
             return Ok(StreamMeta {
                 video_id: video_id.clone(),
                 stream_url: crate::media_protocol::media_url("local", &video_id),
-                mime: "audio/mp4".to_string(),
+                mime: mime_for_audio_path(&local_path).to_string(),
                 bitrate_kbps: None,
                 codec: Some("offline".to_string()),
                 format_id: None,
@@ -472,7 +489,7 @@ pub async fn local_pick_folder(app: AppHandle) -> AppResult<Option<String>> {
 
 #[tauri::command]
 pub async fn local_add_folder(app: AppHandle, path: String) -> AppResult<ScanSummary> {
-    let clean = path.trim().to_string();
+    let clean = local::normalize_folder_path(&path);
     if clean.is_empty() {
         return Err(AppError::InvalidInput("folder path cannot be empty".into()));
     }
@@ -480,15 +497,48 @@ pub async fn local_add_folder(app: AppHandle, path: String) -> AppResult<ScanSum
         return Err(AppError::InvalidInput(format!("not a directory: {clean}")));
     }
 
+    let scan_lock = app.state::<local::LocalScanLock>();
+    let _guard = scan_lock.0.lock().await;
+
     let app_clone = app.clone();
     let summary = tokio::task::spawn_blocking(move || {
         let db = app_clone.state::<Database>();
-        db.add_local_folder(&clean)?;
+        let existing = db.list_local_folders()?;
+        let mut target = clean.clone();
+        let mut child_folders_to_remove: Vec<String> = Vec::new();
+        for f in &existing {
+            let f_norm = local::normalize_folder_path(&f.path);
+            let same = if cfg!(windows) {
+                f_norm.eq_ignore_ascii_case(&clean)
+            } else {
+                f_norm == clean
+            };
+            if same {
+                target = f.path.clone();
+                break;
+            }
+            if local::is_subpath_of(&clean, &f.path) {
+                return Err(AppError::InvalidInput(
+                    "Folder is already covered by an existing music folder".into(),
+                ));
+            }
+            if local::is_subpath_of(&f.path, &clean) {
+                child_folders_to_remove.push(f.path.clone());
+            }
+        }
         let app_data = app_clone
             .path()
             .app_data_dir()
             .map_err(|e| AppError::Internal(format!("app_data_dir unavailable: {e}")))?;
-        local::scan_folder(&db, &app_data, &clean)
+        for child in child_folders_to_remove {
+            if let Ok((_, covers)) = db.remove_local_folder(&child) {
+                if !covers.is_empty() {
+                    local::remove_cover_files(&app_data, &covers);
+                }
+            }
+        }
+        db.add_local_folder(&target)?;
+        local::scan_folder(&db, &app_data, &target)
     })
     .await
     .map_err(|e| AppError::Internal(format!("scan task failed: {e}")))??;
@@ -503,7 +553,21 @@ pub fn local_remove_folder(
     db: State<'_, Database>,
     path: String,
 ) -> AppResult<usize> {
-    let (removed, covers) = db.remove_local_folder(&path)?;
+    let mut target = path.clone();
+    if let Ok(folders) = db.list_local_folders() {
+        let clean = local::normalize_folder_path(&path);
+        if let Some(matched) = folders.into_iter().find(|f| {
+            let f_norm = local::normalize_folder_path(&f.path);
+            if cfg!(windows) {
+                f.path.eq_ignore_ascii_case(&path) || f_norm.eq_ignore_ascii_case(&clean)
+            } else {
+                f.path == path || f_norm == clean
+            }
+        }) {
+            target = matched.path;
+        }
+    }
+    let (removed, covers) = db.remove_local_folder(&target)?;
     if !covers.is_empty() {
         if let Ok(app_data) = app.path().app_data_dir() {
             local::remove_cover_files(&app_data, &covers);
@@ -514,6 +578,8 @@ pub fn local_remove_folder(
 
 #[tauri::command]
 pub async fn local_rescan(app: AppHandle) -> AppResult<ScanSummary> {
+    let scan_lock = app.state::<local::LocalScanLock>();
+    let _guard = scan_lock.0.lock().await;
     let app_clone = app.clone();
     let summary = tokio::task::spawn_blocking(move || {
         let db = app_clone.state::<Database>();

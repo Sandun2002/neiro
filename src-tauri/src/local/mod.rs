@@ -57,6 +57,62 @@ pub fn parse_filename_fallback(path: &Path) -> (String, String) {
     ("Unknown Artist".to_string(), stem.to_string())
 }
 
+#[derive(Default)]
+pub struct LocalScanLock(pub tokio::sync::Mutex<()>);
+
+pub fn normalize_folder_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let resolved = std::fs::canonicalize(trimmed).unwrap_or_else(|_| PathBuf::from(trimmed));
+    let mut s = resolved.to_string_lossy().into_owned();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            s = format!(r"\\{stripped}");
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            s = stripped.to_string();
+        }
+    }
+    while s.len() > 1 && (s.ends_with('/') || s.ends_with('\\')) {
+        #[cfg(target_os = "windows")]
+        if s.len() == 3 && s.as_bytes().get(1) == Some(&b':') {
+            break;
+        }
+        s.pop();
+    }
+    s
+}
+
+pub fn is_subpath_of(child: &str, parent: &str) -> bool {
+    let c_norm = normalize_folder_path(child);
+    let p_norm = normalize_folder_path(parent);
+    if cfg!(windows) {
+        let c_low = c_norm.to_ascii_lowercase();
+        let p_low = p_norm.to_ascii_lowercase();
+        if c_low == p_low {
+            return true;
+        }
+        let prefix = if p_low.ends_with('\\') || p_low.ends_with('/') {
+            p_low
+        } else {
+            format!("{p_low}\\")
+        };
+        c_low.starts_with(&prefix) || c_low.starts_with(&prefix.replace('\\', "/"))
+    } else {
+        if c_norm == p_norm {
+            return true;
+        }
+        let prefix = if p_norm.ends_with('/') {
+            p_norm
+        } else {
+            format!("{p_norm}/")
+        };
+        c_norm.starts_with(&prefix)
+    }
+}
+
 pub fn scan_all_folders(db: &Database, app_data_dir: &Path) -> AppResult<ScanSummary> {
     let folders = db.list_local_folders()?;
     let mut summary = ScanSummary::default();
@@ -73,68 +129,75 @@ pub fn scan_all_folders(db: &Database, app_data_dir: &Path) -> AppResult<ScanSum
 
 pub fn scan_folder(db: &Database, app_data_dir: &Path, folder: &str) -> AppResult<ScanSummary> {
     let folder_path = Path::new(folder);
+    if !folder_path.is_dir() {
+        return Ok(ScanSummary {
+            total: db.count_local_tracks()?,
+            ..ScanSummary::default()
+        });
+    }
+
     let existing = db.local_track_fingerprints(folder)?;
     let mut seen_paths = HashSet::new();
     let mut summary = ScanSummary::default();
 
-    if folder_path.exists() {
-        let cover_root = covers_dir(app_data_dir);
-        let _ = std::fs::create_dir_all(&cover_root);
+    let cover_root = covers_dir(app_data_dir);
+    let _ = std::fs::create_dir_all(&cover_root);
 
-        for entry in WalkDir::new(folder_path)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            if !entry.file_type().is_file() {
+    for entry in WalkDir::new(folder_path)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if !is_supported_audio(path) {
+            continue;
+        }
+
+        let path_str = path.to_string_lossy().into_owned();
+        seen_paths.insert(path_str.clone());
+
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let size = meta.len() as i64;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        if let Some((_, prev_size, prev_mtime)) = existing.get(&path_str) {
+            if *prev_size == size && *prev_mtime == mtime {
                 continue;
             }
-            let path = entry.path();
-            if !is_supported_audio(path) {
-                continue;
-            }
+        }
 
-            let path_str = path.to_string_lossy().into_owned();
-            seen_paths.insert(path_str.clone());
+        let existing_id = existing.get(&path_str).map(|(id, _, _)| id.clone());
+        let track_id = existing_id
+            .clone()
+            .unwrap_or_else(|| format!("local-{}", Uuid::new_v4()));
 
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let size = meta.len() as i64;
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
+        let record = extract_track_record(
+            &track_id,
+            path,
+            &path_str,
+            folder,
+            size,
+            mtime,
+            &cover_root,
+        );
+        if let Some(old_cover) = db.upsert_local_track(&record)? {
+            remove_cover_files(app_data_dir, &[old_cover]);
+        }
 
-            if let Some((_, prev_size, prev_mtime)) = existing.get(&path_str) {
-                if *prev_size == size && *prev_mtime == mtime {
-                    continue;
-                }
-            }
-
-            let existing_id = existing.get(&path_str).map(|(id, _, _)| id.clone());
-            let track_id = existing_id
-                .clone()
-                .unwrap_or_else(|| format!("local-{}", Uuid::new_v4()));
-
-            let record = extract_track_record(
-                &track_id,
-                path,
-                &path_str,
-                folder,
-                size,
-                mtime,
-                &cover_root,
-            );
-            db.upsert_local_track(&record)?;
-
-            if existing_id.is_some() {
-                summary.updated += 1;
-            } else {
-                summary.added += 1;
-            }
+        if existing_id.is_some() {
+            summary.updated += 1;
+        } else {
+            summary.added += 1;
         }
     }
 

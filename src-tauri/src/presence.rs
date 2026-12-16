@@ -7,6 +7,27 @@ use crate::models::PresencePayload;
 
 const DISCORD_APP_ID: &str = "1316375159537012798";
 
+fn clamp_discord_str(s: &str, fallback: &str) -> String {
+    let trimmed = s.trim();
+    let base = if trimmed.is_empty() { fallback } else { trimmed };
+    let mut out = if base.chars().count() < 2 {
+        format!("{base} ")
+    } else {
+        base.to_string()
+    };
+    if out.len() > 128 {
+        let mut end = 128;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        if out.chars().count() < 2 {
+            out.push(' ');
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub struct PresenceManager {
     client: Mutex<Option<DiscordIpcClient>>,
@@ -42,16 +63,14 @@ impl PresenceManager {
         }
 
         if let Some(client) = guard.as_mut() {
-            let details = if info.title.trim().is_empty() {
-                "Listening on Neiro".to_string()
+            let details = clamp_discord_str(&info.title, "Listening on Neiro");
+            let artist = clamp_discord_str(&info.artist, "Unknown Artist");
+            let raw_state = if info.is_playing {
+                format!("by {artist}")
             } else {
-                info.title
+                format!("Paused · {artist}")
             };
-            let state_line = if info.is_playing {
-                format!("by {}", info.artist)
-            } else {
-                format!("Paused · {}", info.artist)
-            };
+            let state_line = clamp_discord_str(&raw_state, "Neiro");
 
             let mut act = activity::Activity::new()
                 .details(&details)
