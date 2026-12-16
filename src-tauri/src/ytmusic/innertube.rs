@@ -19,10 +19,11 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 pub struct InnerTubeClient {
     pub http: Client,
+    http_no_redirect: Client,
 }
 
 impl InnerTubeClient {
-    fn build_http_client(pooled: bool) -> Client {
+    fn build_http_client(pooled: bool, follow_redirects: bool) -> Client {
         let mut builder = Client::builder()
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(8))
@@ -32,6 +33,10 @@ impl InnerTubeClient {
             .http2_keep_alive_interval(Some(Duration::from_secs(15)))
             .http2_keep_alive_timeout(Duration::from_secs(10))
             .http2_keep_alive_while_idle(true);
+
+        if !follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
 
         if pooled {
             builder = builder.pool_idle_timeout(Duration::from_secs(15));
@@ -44,7 +49,8 @@ impl InnerTubeClient {
 
     pub fn new() -> Self {
         Self {
-            http: Self::build_http_client(true),
+            http: Self::build_http_client(true, true),
+            http_no_redirect: Self::build_http_client(true, false),
         }
     }
 
@@ -97,7 +103,7 @@ impl InnerTubeClient {
                 &self.http
             } else {
                 tokio::time::sleep(Duration::from_millis(250 * attempt as u64)).await;
-                fresh_client = Self::build_http_client(false);
+                fresh_client = Self::build_http_client(false, true);
                 &fresh_client
             };
 
@@ -463,6 +469,13 @@ impl InnerTubeClient {
         let Ok(mut parsed) = url::Url::parse(base_url) else {
             return Ok(());
         };
+        let allowed_host = matches!(
+            parsed.host_str(),
+            Some("s.youtube.com" | "music.youtube.com" | "www.youtube.com")
+        );
+        if parsed.scheme() != "https" || !allowed_host {
+            return Ok(());
+        }
 
         {
             let mut qp = parsed.query_pairs_mut();
@@ -482,7 +495,7 @@ impl InnerTubeClient {
         }
 
         let mut req = self
-            .http
+            .http_no_redirect
             .get(parsed.as_str())
             .header("Origin", ORIGIN)
             .header("Referer", format!("{ORIGIN}/"))
@@ -608,15 +621,19 @@ fn detect_premium_from_account_menu(data: &Value) -> bool {
     let has_upsell = raw_lower.contains("get music premium")
         || raw_lower.contains("get youtube premium")
         || raw_lower.contains("try music premium")
-        || raw_lower.contains("upgrade to premium");
-    let has_paid_memberships = raw_lower.contains("paid memberships")
-        || raw_lower.contains("paid_memberships")
-        || raw_lower.contains("fememberships_and_purchases");
-    let has_explicit_premium = raw_lower.contains("manage membership")
-        || raw_lower.contains("premium benefits")
-        || (!has_upsell
-            && (raw_lower.contains("music premium") || raw_lower.contains("youtube premium")));
-    (!has_upsell && has_paid_memberships) || has_explicit_premium
+        || raw_lower.contains("upgrade to premium")
+        || raw_lower.contains("try it free")
+        || raw_lower.contains("start free trial");
+    if has_upsell {
+        return raw_lower.contains("manage membership")
+            || raw_lower.contains("membership_status_active");
+    }
+    raw_lower.contains("manage membership")
+        || raw_lower.contains("membership_status_active")
+        || raw_lower.contains("activemembership")
+        || raw_lower.contains("ytmusicpremium")
+        || raw_lower.contains("music premium")
+        || raw_lower.contains("youtube premium")
 }
 
 fn detect_premium_from_memberships_browse(data: &Value) -> bool {
@@ -624,16 +641,21 @@ fn detect_premium_from_memberships_browse(data: &Value) -> bool {
     let has_active_signal = raw_lower.contains("manage membership")
         || raw_lower.contains("next billing")
         || raw_lower.contains("your membership")
-        || raw_lower.contains("premium individual")
-        || raw_lower.contains("premium family")
-        || raw_lower.contains("premium student")
-        || raw_lower.contains("premium benefits");
+        || raw_lower.contains("membership_status_active")
+        || raw_lower.contains("activemembership")
+        || raw_lower.contains("ytmusicpremium");
+    if has_active_signal {
+        return true;
+    }
     let has_upsell_only = raw_lower.contains("get music premium")
+        || raw_lower.contains("get youtube premium")
         || raw_lower.contains("try it free")
-        || raw_lower.contains("start free trial");
-    let has_premium_name =
-        raw_lower.contains("music premium") || raw_lower.contains("youtube premium");
-    has_active_signal || (has_premium_name && !has_upsell_only)
+        || raw_lower.contains("start free trial")
+        || raw_lower.contains("upgrade to premium");
+    if has_upsell_only {
+        return false;
+    }
+    false
 }
 
 fn extract_playlist_page1_token(data: &Value) -> Option<String> {
@@ -1644,7 +1666,12 @@ mod tests {
                 }
             }]
         });
-        assert!(detect_premium_from_account_menu(&menu_paid_no_upsell));
+        assert!(!detect_premium_from_account_menu(&menu_paid_no_upsell));
+
+        let menu_active = json!({
+            "items": [{ "text": "YouTube Music Premium" }]
+        });
+        assert!(detect_premium_from_account_menu(&menu_active));
 
         let menu_with_upsell = json!({
             "items": [
@@ -1665,6 +1692,7 @@ mod tests {
         let browse_upsell = json!({
             "contents": [{
                 "text": "Get Music Premium",
+                "subtitle": "Premium Individual • $10.99/mo",
                 "button": { "text": "Try it free" }
             }]
         });

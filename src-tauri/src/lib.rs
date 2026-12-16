@@ -43,6 +43,7 @@ pub fn run() {
             let _ = database.recover_interrupted_downloads();
 
             let mut settings = database.get_settings()?;
+            ytmusic::auth::init_temp_cookie_dir(&app_data.join("tmp"));
             downloads::cleanup_orphaned_parts(app.handle(), settings.download_dir.as_deref());
             if !settings.onboarded {
                 let threads = std::thread::available_parallelism()

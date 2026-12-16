@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use base64::Engine as _;
 use chrono::Utc;
@@ -11,6 +12,8 @@ use crate::models::YtmCookie;
 
 pub const ORIGIN: &str = "https://music.youtube.com";
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
+
+static COOKIE_TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn protect_secret(plaintext: &[u8]) -> AppResult<Vec<u8>> {
     #[cfg(target_os = "windows")]
@@ -53,11 +56,15 @@ pub fn protect_secret(plaintext: &[u8]) -> AppResult<Vec<u8>> {
             )));
         }
 
-        let encrypted =
-            unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }
-                .to_vec();
-        unsafe {
-            LocalFree(out_blob.pbData as *mut _);
+        let encrypted = if out_blob.cbData == 0 || out_blob.pbData.is_null() {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec()
+        };
+        if !out_blob.pbData.is_null() {
+            unsafe {
+                LocalFree(out_blob.pbData as *mut _);
+            }
         }
 
         let encoded = base64::engine::general_purpose::STANDARD.encode(encrypted);
@@ -69,6 +76,10 @@ pub fn protect_secret(plaintext: &[u8]) -> AppResult<Vec<u8>> {
 
     #[cfg(not(target_os = "windows"))]
     {
+        // Non-Windows targets currently lack DPAPI/keyring encryption; warn explicitly.
+        eprintln!(
+            "[neiro][security] warning: protect_secret is storing cookies unencrypted on non-Windows target"
+        );
         Ok(plaintext.to_vec())
     }
 }
@@ -121,17 +132,24 @@ pub fn unprotect_secret(blob: &[u8]) -> AppResult<Vec<u8>> {
             )));
         }
 
-        let plaintext =
-            unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }
-                .to_vec();
-        unsafe {
-            LocalFree(out_blob.pbData as *mut _);
+        let plaintext = if out_blob.cbData == 0 || out_blob.pbData.is_null() {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec()
+        };
+        if !out_blob.pbData.is_null() {
+            unsafe {
+                LocalFree(out_blob.pbData as *mut _);
+            }
         }
         Ok(plaintext)
     }
 
     #[cfg(not(target_os = "windows"))]
     {
+        eprintln!(
+            "[neiro][security] warning: unprotect_secret is reading unencrypted cookies on non-Windows target"
+        );
         Ok(blob.to_vec())
     }
 }
@@ -147,17 +165,86 @@ fn sha1_hex(input: &str) -> String {
     out
 }
 
+fn domain_priority(domain: &str) -> Option<u8> {
+    let host = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    if host == "music.youtube.com" {
+        Some(3)
+    } else if host == "youtube.com" {
+        Some(2)
+    } else if host.ends_with(".youtube.com") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+pub fn normalize_youtube_cookies(cookies: &[YtmCookie]) -> Vec<YtmCookie> {
+    let now = Utc::now().timestamp();
+    let mut out: Vec<YtmCookie> = Vec::new();
+    let mut index_by_name: HashMap<String, (usize, u8)> = HashMap::new();
+
+    for cookie in cookies {
+        let name = cookie.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let Some(rank) = domain_priority(&cookie.domain) else {
+            continue;
+        };
+        if let Some(exp) = cookie.expires {
+            if exp > 0 && exp < now {
+                continue;
+            }
+        }
+
+        let normalized = YtmCookie {
+            name: name.to_string(),
+            value: cookie.value.clone(),
+            domain: cookie.domain.trim().to_string(),
+            path: if cookie.path.trim().is_empty() {
+                "/".to_string()
+            } else {
+                cookie.path.trim().to_string()
+            },
+            secure: cookie.secure,
+            expires: cookie.expires,
+        };
+
+        if let Some(&(idx, cur_rank)) = index_by_name.get(name) {
+            if rank > cur_rank {
+                out[idx] = normalized;
+                index_by_name.insert(name.to_string(), (idx, rank));
+            } else if rank == cur_rank {
+                let is_older = matches!(
+                    (normalized.expires, out[idx].expires),
+                    (Some(new_exp), Some(cur_exp)) if new_exp < cur_exp
+                );
+                if !is_older {
+                    out[idx] = normalized;
+                }
+            }
+        } else {
+            let idx = out.len();
+            out.push(normalized);
+            index_by_name.insert(name.to_string(), (idx, rank));
+        }
+    }
+
+    out
+}
+
 pub fn compute_sapisidhash(cookies: &[YtmCookie], origin: &str) -> Option<String> {
+    let normalized = normalize_youtube_cookies(cookies);
     let ts = Utc::now().timestamp();
-    let sapisid = cookies
+    let sapisid = normalized
         .iter()
         .find(|c| c.name == "SAPISID" && !c.value.is_empty())
         .map(|c| c.value.as_str());
-    let p3 = cookies
+    let p3 = normalized
         .iter()
         .find(|c| c.name == "__Secure-3PAPISID" && !c.value.is_empty())
         .map(|c| c.value.as_str());
-    let p1 = cookies
+    let p1 = normalized
         .iter()
         .find(|c| c.name == "__Secure-1PAPISID" && !c.value.is_empty())
         .map(|c| c.value.as_str());
@@ -181,22 +268,18 @@ pub fn compute_sapisidhash(cookies: &[YtmCookie], origin: &str) -> Option<String
 }
 
 pub fn cookie_header(cookies: &[YtmCookie]) -> String {
-    let mut dedup: HashMap<&str, &str> = HashMap::new();
-    for c in cookies {
-        if !c.name.is_empty() {
-            dedup.insert(c.name.as_str(), c.value.as_str());
-        }
-    }
-    let mut pairs: Vec<String> = dedup.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let normalized = normalize_youtube_cookies(cookies);
+    let mut pairs: Vec<String> = normalized
+        .into_iter()
+        .map(|c| format!("{}={}", c.name, c.value))
+        .collect();
     pairs.sort();
     pairs.join("; ")
 }
 
 pub fn is_signed_in_cookies(cookies: &[YtmCookie]) -> bool {
-    cookies.iter().any(|c| {
-        (c.name == "__Secure-3PAPISID" || c.name == "SAPISID")
-            && !c.value.trim().is_empty()
-            && (c.domain.contains("youtube.com") || c.domain.is_empty())
+    normalize_youtube_cookies(cookies).iter().any(|c| {
+        (c.name == "__Secure-3PAPISID" || c.name == "SAPISID") && !c.value.trim().is_empty()
     })
 }
 
@@ -247,7 +330,7 @@ pub fn parse_cookies_input(raw: &str) -> Vec<YtmCookie> {
                 });
             }
         }
-        return out;
+        return normalize_youtube_cookies(&out);
     }
 
     // Raw Cookie header format: "NAME=VALUE; NAME2=VALUE2"
@@ -275,7 +358,7 @@ pub fn parse_cookies_input(raw: &str) -> Vec<YtmCookie> {
             });
         }
     }
-    out
+    normalize_youtube_cookies(&out)
 }
 
 pub fn to_netscape_cookies(cookies: &[YtmCookie]) -> String {
@@ -301,14 +384,66 @@ pub fn to_netscape_cookies(cookies: &[YtmCookie]) -> String {
     out
 }
 
+pub fn init_temp_cookie_dir(dir: &Path) {
+    let _ = ensure_private_dir(dir);
+    cleanup_cookie_files_in(dir);
+    cleanup_cookie_files_in(&std::env::temp_dir());
+    let _ = COOKIE_TEMP_DIR.set(dir.to_path_buf());
+}
+
+fn ensure_private_dir(dir: &Path) -> AppResult<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn cleanup_cookie_files_in(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_cookie_tmp = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("neiro-ck-") && n.ends_with(".txt"));
+        if is_cookie_tmp {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 pub struct TempCookieFile {
     path: PathBuf,
 }
 
 impl TempCookieFile {
     pub fn write(cookies: &[YtmCookie]) -> AppResult<Self> {
-        let path = std::env::temp_dir().join(format!("neiro-ck-{}.txt", Uuid::new_v4()));
-        std::fs::write(&path, to_netscape_cookies(cookies))?;
+        let dir = COOKIE_TEMP_DIR
+            .get()
+            .cloned()
+            .unwrap_or_else(|| std::env::temp_dir().join("neiro-tmp"));
+        Self::write_in(&dir, cookies)
+    }
+
+    pub fn write_in(dir: &Path, cookies: &[YtmCookie]) -> AppResult<Self> {
+        use std::io::Write;
+        ensure_private_dir(dir)?;
+        let path = dir.join(format!("neiro-ck-{}.txt", Uuid::new_v4()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&path)?;
+        file.write_all(to_netscape_cookies(cookies).as_bytes())?;
+        file.flush()?;
         Ok(Self { path })
     }
 

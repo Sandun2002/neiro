@@ -70,8 +70,15 @@ pub async fn open_signin_window(app: AppHandle) -> AppResult<()> {
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut consecutive_failures: u32 = 0;
+        let mut last_cookie_sig: Option<String> = None;
         loop {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let delay_ms = if consecutive_failures == 0 {
+                1200
+            } else {
+                1200u64.saturating_mul(2u64.pow(consecutive_failures.min(4)))
+            };
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             let Some(w) = app_handle.get_webview_window(SIGNIN_WINDOW_LABEL) else {
                 break;
             };
@@ -87,9 +94,20 @@ pub async fn open_signin_window(app: AppHandle) -> AppResult<()> {
                 if let Ok(Ok(cookies)) =
                     tokio::task::spawn_blocking(move || collect_webview_cookies(&win_clone)).await
                 {
+                    let sig = crate::ytmusic::auth::cookie_header(&cookies);
+                    if last_cookie_sig.as_deref() != Some(sig.as_str()) {
+                        consecutive_failures = 0;
+                        last_cookie_sig = Some(sig);
+                    }
                     if is_signed_in_cookies(&cookies) {
-                        if capture_and_finish_signin(&app_handle).await.is_ok() {
-                            break;
+                        match capture_and_finish_signin(&app_handle).await {
+                            Ok(_) => break,
+                            Err(_) => {
+                                consecutive_failures += 1;
+                                if consecutive_failures >= 5 {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
