@@ -74,6 +74,9 @@ pub fn run() {
             tray::setup_tray(app.handle())?;
 
             if let Some(win) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    let _ = win.set_icon(icon);
+                }
                 if let Some(ref bounds) = saved_bounds {
                     window::restore_window_bounds(&win, bounds);
                 }
