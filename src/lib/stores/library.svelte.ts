@@ -112,6 +112,7 @@ class LibraryStore {
     const inLocalLikes = this.likedIds.has(track.id);
     const inYtmLikes = viewCache.isYtmLiked(track.id);
     const wasLiked = inLocalLikes || inYtmLikes;
+    const targetLiked = !wasLiked;
     const next = new Set(this.likedIds);
     if (wasLiked) {
       next.delete(track.id);
@@ -125,11 +126,7 @@ class LibraryStore {
     this.likedIds = next;
 
     try {
-      let saved = await api.toggleLike(track);
-      if (wasLiked && !inLocalLikes && saved) {
-        // Track was liked on YouTube Music but not in local SQLite yet; toggle once more to unlike both.
-        saved = await api.toggleLike(track);
-      }
+      const saved = await api.setLike(track, targetLiked);
       const reconciled = new Set(this.likedIds);
       if (saved) {
         reconciled.add(track.id);

@@ -176,6 +176,17 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
         : [track, ...browserPreviewLikes];
       return !exists as T;
     }
+    case "library_set_like": {
+      const track = args.track as Track;
+      const liked = Boolean(args.liked);
+      const exists = browserPreviewLikes.some((t) => t.id === track.id);
+      if (liked && !exists) {
+        browserPreviewLikes = [track, ...browserPreviewLikes];
+      } else if (!liked && exists) {
+        browserPreviewLikes = browserPreviewLikes.filter((t) => t.id !== track.id);
+      }
+      return liked as T;
+    }
     case "library_history":
       return [] as T;
     case "library_search":
@@ -262,6 +273,7 @@ export const api = {
   getLikedIds: () => call<string[]>("library_liked_ids"),
   getLikedTracks: () => call<Track[]>("library_liked"),
   toggleLike: (track: Track) => call<boolean>("library_toggle_like", { track }),
+  setLike: (track: Track, liked: boolean) => call<boolean>("library_set_like", { track, liked }),
   getHistory: (limit = 50) => call<HistoryEntry[]>("library_history", { limit }),
   recordPlay: (track: Track, msPlayed: number, skipped: boolean) =>
     call<void>("library_record_play", { track, msPlayed, skipped }),

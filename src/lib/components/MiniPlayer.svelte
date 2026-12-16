@@ -9,6 +9,7 @@
   const liked = $derived(libraryStore.isLiked(track?.id));
   let isScrubbing = $state(false);
   let scrubValue = $state(0);
+  let didScrub = false;
   let ignoreNextChange = false;
   const displayTime = $derived(isScrubbing ? scrubValue : playerStore.currentTime);
   const pct = $derived(
@@ -17,20 +18,26 @@
 
   $effect(() => {
     if (!isScrubbing) return;
-    const commitScrub = () => {
+    const commitScrub = (shouldSeek: boolean) => {
       if (!isScrubbing) return;
+      const moved = didScrub;
       isScrubbing = false;
+      didScrub = false;
       ignoreNextChange = true;
-      queueMicrotask(() => {
+      setTimeout(() => {
         ignoreNextChange = false;
-      });
-      playerStore.seek(scrubValue);
+      }, 0);
+      if (shouldSeek && moved) {
+        playerStore.seek(scrubValue);
+      }
     };
-    window.addEventListener("pointerup", commitScrub);
-    window.addEventListener("pointercancel", commitScrub);
+    const onPointerUp = () => commitScrub(true);
+    const onPointerCancel = () => commitScrub(false);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
     return () => {
-      window.removeEventListener("pointerup", commitScrub);
-      window.removeEventListener("pointercancel", commitScrub);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
     };
   });
 </script>
@@ -145,11 +152,13 @@
       disabled={!track}
       onpointerdown={() => {
         ignoreNextChange = false;
+        didScrub = false;
         isScrubbing = true;
         scrubValue = playerStore.currentTime;
       }}
       oninput={(e) => {
         isScrubbing = true;
+        didScrub = true;
         scrubValue = Number((e.currentTarget as HTMLInputElement).value);
       }}
       onchange={(e) => {
@@ -157,9 +166,11 @@
         if (ignoreNextChange) {
           ignoreNextChange = false;
           isScrubbing = false;
+          didScrub = false;
           return;
         }
         isScrubbing = false;
+        didScrub = false;
         playerStore.seek(v);
       }}
       aria-label="Seek"

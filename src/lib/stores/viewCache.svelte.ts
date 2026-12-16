@@ -84,6 +84,8 @@ class ViewCacheStore {
   ytmLikedIds = $derived(new Set(this.ytmLiked?.tracks.map((t) => t.id) ?? []));
   private ytmPlaylistsSeq = 0;
   private ytmLikedSeq = 0;
+  private ytmPlaylistsInFlightKey: string | null = null;
+  private ytmLikedInFlightKey: string | null = null;
 
   private scrollPositions = new Map<string, number>();
 
@@ -206,25 +208,32 @@ class ViewCacheStore {
       this.ytmPlaylistsSeq += 1;
       this.ytmPlaylists = [];
       this.ytmPlaylistsAuthKey = authKey;
+      this.ytmPlaylistsInFlightKey = null;
       this.ytmPlaylistsLoading = false;
       return;
     }
     if (!force && this.ytmPlaylistsAuthKey === authKey && this.ytmPlaylists.length > 0) {
       return;
     }
-    if (this.ytmPlaylistsLoading && this.ytmPlaylistsAuthKey === authKey && !force) return;
+    if (this.ytmPlaylistsLoading && this.ytmPlaylistsInFlightKey === authKey && !force) return;
+    if (this.ytmPlaylistsAuthKey !== authKey) {
+      this.ytmPlaylists = [];
+      this.ytmPlaylistsAuthKey = null;
+    }
     const seq = ++this.ytmPlaylistsSeq;
-    this.ytmPlaylistsAuthKey = authKey;
+    this.ytmPlaylistsInFlightKey = authKey;
     this.ytmPlaylistsLoading = true;
     try {
       const list = await api.getLibraryPlaylists();
-      if (seq !== this.ytmPlaylistsSeq || this.ytmPlaylistsAuthKey !== authKey) return;
+      if (seq !== this.ytmPlaylistsSeq || this.ytmPlaylistsInFlightKey !== authKey) return;
       this.ytmPlaylists = list;
+      this.ytmPlaylistsAuthKey = authKey;
     } catch {
-      // Keep any previously loaded playlists on transient error
+      // Keep any previously loaded playlists on same-account transient error
     } finally {
       if (seq === this.ytmPlaylistsSeq) {
         this.ytmPlaylistsLoading = false;
+        this.ytmPlaylistsInFlightKey = null;
       }
     }
   }
@@ -234,20 +243,26 @@ class ViewCacheStore {
       this.ytmLikedSeq += 1;
       this.ytmLiked = null;
       this.ytmLikedAuthKey = authKey;
+      this.ytmLikedInFlightKey = null;
       this.ytmLikedLoading = false;
       return;
     }
     if (!force && this.ytmLikedAuthKey === authKey && this.ytmLiked !== null) {
       return;
     }
-    if (this.ytmLikedLoading && this.ytmLikedAuthKey === authKey && !force) return;
+    if (this.ytmLikedLoading && this.ytmLikedInFlightKey === authKey && !force) return;
+    if (this.ytmLikedAuthKey !== authKey) {
+      this.ytmLiked = null;
+      this.ytmLikedAuthKey = null;
+    }
     const seq = ++this.ytmLikedSeq;
-    this.ytmLikedAuthKey = authKey;
+    this.ytmLikedInFlightKey = authKey;
     this.ytmLikedLoading = true;
     try {
       const first = await api.getRemotePlaylist("LM");
-      if (seq !== this.ytmLikedSeq || this.ytmLikedAuthKey !== authKey) return;
+      if (seq !== this.ytmLikedSeq || this.ytmLikedInFlightKey !== authKey) return;
       this.ytmLiked = first;
+      this.ytmLikedAuthKey = authKey;
 
       let token = first.continuation;
       const seen = new Set<string>();
@@ -257,9 +272,9 @@ class ViewCacheStore {
         seen.add(token);
         pageCount += 1;
         await new Promise((r) => setTimeout(r, 320));
-        if (seq !== this.ytmLikedSeq || this.ytmLikedAuthKey !== authKey || !this.ytmLiked) break;
+        if (seq !== this.ytmLikedSeq || this.ytmLikedInFlightKey !== authKey || !this.ytmLiked) break;
         const page = await api.getRemotePlaylistPage(token, this.ytmLiked.coverUrl);
-        if (seq !== this.ytmLikedSeq || this.ytmLikedAuthKey !== authKey || !this.ytmLiked) break;
+        if (seq !== this.ytmLikedSeq || this.ytmLikedInFlightKey !== authKey || !this.ytmLiked) break;
         if (page.tracks.length === 0 && !page.continuation) break;
         this.ytmLiked = {
           ...this.ytmLiked,
@@ -269,10 +284,11 @@ class ViewCacheStore {
         token = page.continuation;
       }
     } catch {
-      // Keep already-fetched liked tracks
+      // Keep already-fetched liked tracks on same-account transient error
     } finally {
       if (seq === this.ytmLikedSeq) {
         this.ytmLikedLoading = false;
+        this.ytmLikedInFlightKey = null;
       }
     }
   }

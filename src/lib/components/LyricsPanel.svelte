@@ -15,6 +15,7 @@
   let lineEls = $state<(HTMLButtonElement | null)[]>([]);
   let lastFetchedId = $state<string | null>(null);
   let lyricsSeq = 0;
+  let offsetSeq = 0;
 
   const track = $derived(playerStore.currentTrack);
 
@@ -115,17 +116,26 @@
 
   async function nudgeOffset(deltaMs: number) {
     if (!lyrics || !track) return;
+    const seq = ++offsetSeq;
     const targetTrackId = track.id;
     const prevOffset = lyrics.offsetMs;
     const next = deltaMs === 0 ? 0 : prevOffset + deltaMs;
     lyrics = { ...lyrics, offsetMs: next };
     try {
       const saved = await api.setLyricsOffset(targetTrackId, next);
-      if (playerStore.currentTrack?.id === targetTrackId && lyrics?.trackId === targetTrackId) {
+      if (
+        seq === offsetSeq &&
+        playerStore.currentTrack?.id === targetTrackId &&
+        lyrics?.trackId === targetTrackId
+      ) {
         lyrics = { ...lyrics, offsetMs: saved };
       }
     } catch (err) {
-      if (playerStore.currentTrack?.id === targetTrackId && lyrics?.trackId === targetTrackId) {
+      if (
+        seq === offsetSeq &&
+        playerStore.currentTrack?.id === targetTrackId &&
+        lyrics?.trackId === targetTrackId
+      ) {
         lyrics = { ...lyrics, offsetMs: prevOffset };
       }
       appStore.toast(`Failed to save lyrics offset: ${String(err)}`, "warning");

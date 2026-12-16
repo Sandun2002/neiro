@@ -228,6 +228,7 @@ pub fn set_mini_mode(app: &AppHandle, enable: bool) -> AppResult<WindowRuntimeSt
     }
 
     if enable {
+        flush_bounds_save(app);
         let was_maximized = window.is_maximized().unwrap_or(false);
         let captured = if was_maximized {
             app.try_state::<Database>()

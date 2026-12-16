@@ -155,13 +155,7 @@ pub fn library_liked(db: State<'_, Database>) -> AppResult<Vec<Track>> {
     db.list_liked_tracks()
 }
 
-#[tauri::command]
-pub fn library_toggle_like(
-    app: AppHandle,
-    db: State<'_, Database>,
-    track: Track,
-) -> AppResult<bool> {
-    let liked = db.toggle_like(&track)?;
+fn sync_like_to_ytm(app: &AppHandle, db: &Database, track: &Track, liked: bool) {
     if track.provider == "ytmusic" && !track.provider_id.is_empty() {
         let should_sync = db
             .get_settings()
@@ -181,7 +175,29 @@ pub fn library_toggle_like(
             });
         }
     }
+}
+
+#[tauri::command]
+pub fn library_toggle_like(
+    app: AppHandle,
+    db: State<'_, Database>,
+    track: Track,
+) -> AppResult<bool> {
+    let liked = db.toggle_like(&track)?;
+    sync_like_to_ytm(&app, &db, &track, liked);
     Ok(liked)
+}
+
+#[tauri::command]
+pub fn library_set_like(
+    app: AppHandle,
+    db: State<'_, Database>,
+    track: Track,
+    liked: bool,
+) -> AppResult<bool> {
+    let saved = db.set_like(&track, liked)?;
+    sync_like_to_ytm(&app, &db, &track, saved);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -566,32 +582,36 @@ pub async fn local_add_folder(app: AppHandle, path: String) -> AppResult<ScanSum
 }
 
 #[tauri::command]
-pub fn local_remove_folder(
-    app: AppHandle,
-    db: State<'_, Database>,
-    path: String,
-) -> AppResult<usize> {
-    let mut target = path.clone();
-    if let Ok(folders) = db.list_local_folders() {
-        let clean = local::normalize_folder_path(&path);
-        if let Some(matched) = folders.into_iter().find(|f| {
-            let f_norm = local::normalize_folder_path(&f.path);
-            if cfg!(windows) {
-                f.path.eq_ignore_ascii_case(&path) || f_norm.eq_ignore_ascii_case(&clean)
-            } else {
-                f.path == path || f_norm == clean
+pub async fn local_remove_folder(app: AppHandle, path: String) -> AppResult<usize> {
+    let scan_lock = app.state::<local::LocalScanLock>();
+    let _guard = scan_lock.0.lock().await;
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let db = app_clone.state::<Database>();
+        let mut target = path.clone();
+        if let Ok(folders) = db.list_local_folders() {
+            let clean = local::normalize_folder_path(&path);
+            if let Some(matched) = folders.into_iter().find(|f| {
+                let f_norm = local::normalize_folder_path(&f.path);
+                if cfg!(windows) {
+                    f.path.eq_ignore_ascii_case(&path) || f_norm.eq_ignore_ascii_case(&clean)
+                } else {
+                    f.path == path || f_norm == clean
+                }
+            }) {
+                target = matched.path;
             }
-        }) {
-            target = matched.path;
         }
-    }
-    let (removed, covers) = db.remove_local_folder(&target)?;
-    if !covers.is_empty() {
-        if let Ok(app_data) = app.path().app_data_dir() {
-            local::remove_cover_files(&app_data, &covers);
+        let (removed, covers) = db.remove_local_folder(&target)?;
+        if !covers.is_empty() {
+            if let Ok(app_data) = app_clone.path().app_data_dir() {
+                local::remove_cover_files(&app_data, &covers);
+            }
         }
-    }
-    Ok(removed)
+        Ok::<usize, AppError>(removed)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("remove folder task failed: {e}")))?
 }
 
 #[tauri::command]

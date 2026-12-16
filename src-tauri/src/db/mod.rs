@@ -745,6 +745,24 @@ impl Database {
         Ok(liked)
     }
 
+    pub fn set_like(&self, track: &Track, liked: bool) -> AppResult<bool> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        Self::upsert_track_conn(&tx, track)?;
+
+        if liked {
+            tx.execute(
+                "INSERT OR IGNORE INTO likes (track_id, liked_at) VALUES (?, ?)",
+                params![track.id, Utc::now().timestamp_millis()],
+            )?;
+        } else {
+            tx.execute("DELETE FROM likes WHERE track_id = ?", params![track.id])?;
+        }
+
+        tx.commit()?;
+        Ok(liked)
+    }
+
     pub fn list_history(&self, limit: i64) -> AppResult<Vec<HistoryEntry>> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
@@ -1960,5 +1978,21 @@ mod tests {
             res_uni.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["t-uni"]
         );
+    }
+
+    #[test]
+    fn set_like_is_idempotent_across_both_states() {
+        let db = Database::open_in_memory().expect("open db");
+        let track = sample_track("trk-set-like", "Signal", "Kairo");
+
+        assert!(!db.set_like(&track, false).unwrap());
+        assert!(db.get_liked_ids().unwrap().is_empty());
+
+        assert!(db.set_like(&track, true).unwrap());
+        assert!(db.set_like(&track, true).unwrap());
+        assert_eq!(db.get_liked_ids().unwrap(), vec!["trk-set-like"]);
+
+        assert!(!db.set_like(&track, false).unwrap());
+        assert!(db.get_liked_ids().unwrap().is_empty());
     }
 }

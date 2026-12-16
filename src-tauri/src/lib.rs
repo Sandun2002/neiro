@@ -198,6 +198,7 @@ pub fn run() {
             commands::library_liked_ids,
             commands::library_liked,
             commands::library_toggle_like,
+            commands::library_set_like,
             commands::library_history,
             commands::library_record_play,
             commands::library_clear_history,

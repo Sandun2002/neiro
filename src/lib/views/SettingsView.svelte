@@ -711,7 +711,7 @@
     </div>
 
     <!-- Diagnostics Card -->
-    <div class="rounded-xl bg-black/30 border border-[var(--border-subtle)] p-3.5 text-[11px] font-mono-num text-[var(--fg-2)] grid grid-cols-1 sm:grid-cols-2 gap-y-1.5 gap-x-4">
+    <div id="settings-system" class="rounded-xl bg-black/30 border border-[var(--border-subtle)] p-3.5 text-[11px] font-mono-num text-[var(--fg-2)] grid grid-cols-1 sm:grid-cols-2 gap-y-1.5 gap-x-4">
       <div>App: <span class="text-[var(--fg-1)]">Neiro v{info?.version ?? "0.1.0"}</span></div>
       <div>CPU Threads: <span class="text-[var(--fg-1)]">{info?.cpuThreads ?? "?"}</span></div>
       <div>Mica Support: <span class="text-[var(--fg-1)]">{info?.micaSupported ? "Yes (Win 11)" : "No"}</span></div>

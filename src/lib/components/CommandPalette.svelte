@@ -194,6 +194,7 @@
   $effect(() => {
     if (!appStore.commandPaletteOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -209,7 +210,7 @@
         selectedIndex = (selectedIndex - 1 + selectableItems.length) % selectableItems.length;
         return;
       }
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && document.activeElement === inputEl) {
         e.preventDefault();
         const target = selectableItems[selectedIndex];
         if (target) {
@@ -279,6 +280,9 @@
               <button
                 type="button"
                 data-selected={idx === selectedIndex}
+                onfocus={() => {
+                  if (idx >= 0) selectedIndex = idx;
+                }}
                 onmouseenter={() => {
                   if (idx >= 0) selectedIndex = idx;
                 }}
@@ -304,6 +308,9 @@
               <button
                 type="button"
                 data-selected={idx === selectedIndex}
+                onfocus={() => {
+                  if (idx >= 0) selectedIndex = idx;
+                }}
                 onmouseenter={() => {
                   if (idx >= 0) selectedIndex = idx;
                 }}
@@ -328,6 +335,9 @@
             <button
               type="button"
               data-selected={idx === selectedIndex}
+              onfocus={() => {
+                if (idx >= 0) selectedIndex = idx;
+              }}
               onmouseenter={() => {
                 if (idx >= 0) selectedIndex = idx;
               }}
@@ -361,6 +371,9 @@
               <button
                 type="button"
                 data-selected={idx === selectedIndex}
+                onfocus={() => {
+                  if (idx >= 0) selectedIndex = idx;
+                }}
                 onmouseenter={() => {
                   if (idx >= 0) selectedIndex = idx;
                 }}

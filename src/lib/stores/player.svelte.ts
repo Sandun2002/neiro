@@ -420,16 +420,17 @@ class PlayerStore {
         : `neiro-media://localhost/local/${encoded}`;
       this.loadingTrackId = track.id;
       try {
+        await this.engine.loadAndPlay(localUrl, startAtSecs);
+        if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+        this.loadedTrackId = track.id;
         if (this.pauseRequestedDuringLoad) {
           this.pauseRequestedDuringLoad = false;
+          this.engine.pause();
           this.isPlaying = false;
           this.syncMediaSessionPlayback();
           this.syncPresence();
           return;
         }
-        await this.engine.loadAndPlay(localUrl, startAtSecs);
-        if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
-        this.loadedTrackId = track.id;
         this.warmUpcomingTrack();
       } catch (err) {
         if (seq === this.playSeq && this.currentTrack?.id === track.id) {
@@ -461,6 +462,14 @@ class PlayerStore {
       await this.engine.loadAndPlay(meta.streamUrl, startAtSecs);
       if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
       this.loadedTrackId = track.id;
+      if (this.pauseRequestedDuringLoad) {
+        this.pauseRequestedDuringLoad = false;
+        this.engine.pause();
+        this.isPlaying = false;
+        this.syncMediaSessionPlayback();
+        this.syncPresence();
+        return;
+      }
 
       if ((!newQueue || newQueue.length <= 1) && appStore.settings.autoplayRadio) {
         void this.populateRadio(track.providerId, seq);
@@ -532,12 +541,29 @@ class PlayerStore {
       const savedTime = this.currentTime;
       const streamUrl = this.activeStream?.streamUrl;
       if (streamUrl && !track.isLocal) {
+        const seq = this.playSeq;
+        this.pauseRequestedDuringLoad = false;
+        this.loadingTrackId = track.id;
         try {
           await this.engine.loadAndPlay(streamUrl, savedTime);
-          this.loadedTrackId = track.id;
+          if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+          if (this.engine.readyState > 0 && !this.engine.hasError) {
+            this.loadedTrackId = track.id;
+          }
+          if (this.pauseRequestedDuringLoad) {
+            this.pauseRequestedDuringLoad = false;
+            this.engine.pause();
+            this.isPlaying = false;
+            this.syncMediaSessionPlayback();
+            this.syncPresence();
+          }
           return;
         } catch {
           // Fall through to full re-resolve
+        } finally {
+          if (seq === this.playSeq && this.loadingTrackId === track.id) {
+            this.loadingTrackId = null;
+          }
         }
       }
       await this.playTrack(track, undefined, savedTime);
@@ -549,12 +575,29 @@ class PlayerStore {
     } catch {
       const savedTime = this.currentTime;
       if (this.activeStream?.streamUrl && !track.isLocal) {
+        const seq = this.playSeq;
+        this.pauseRequestedDuringLoad = false;
+        this.loadingTrackId = track.id;
         try {
           await this.engine.loadAndPlay(this.activeStream.streamUrl, savedTime);
-          this.loadedTrackId = track.id;
+          if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+          if (this.engine.readyState > 0 && !this.engine.hasError) {
+            this.loadedTrackId = track.id;
+          }
+          if (this.pauseRequestedDuringLoad) {
+            this.pauseRequestedDuringLoad = false;
+            this.engine.pause();
+            this.isPlaying = false;
+            this.syncMediaSessionPlayback();
+            this.syncPresence();
+          }
           return;
         } catch {
           // Fall through to full re-resolve
+        } finally {
+          if (seq === this.playSeq && this.loadingTrackId === track.id) {
+            this.loadingTrackId = null;
+          }
         }
       }
       await this.playTrack(track, undefined, savedTime);

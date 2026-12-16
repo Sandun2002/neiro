@@ -479,6 +479,7 @@ async fn serve_remote_stream(
                             video_id.to_string(),
                             buffer_key.clone(),
                             Arc::clone(&buf),
+                            None,
                         );
                     }
                     return slice_resp;
@@ -503,6 +504,7 @@ async fn serve_remote_stream(
                 video_id.to_string(),
                 buffer_key.clone(),
                 Arc::clone(&buf),
+                None,
             );
         }
 
@@ -655,6 +657,7 @@ async fn serve_remote_stream(
                     video_id.to_string(),
                     buffer_key.clone(),
                     Arc::clone(&buf),
+                    Some(info.clone()),
                 );
             }
             if let Some((full_bytes, mime)) = disk_commit {
@@ -768,11 +771,7 @@ fn build_buffered_response(
 ) -> Response<Vec<u8>> {
     let available = state.data.len() as u64;
     if req_start >= available {
-        return json_error_with_origin(
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            "range out of bounds",
-            cors_origin,
-        );
+        return range_not_satisfiable_response(Some(available), cors_origin);
     }
 
     let max_end = available - 1;
@@ -828,9 +827,11 @@ fn spawn_background_fill(
     video_id: String,
     buffer_key: String,
     buf: Arc<TrackBuffer>,
+    initial_info: Option<StreamInfo>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let result = fill_remaining_buffer(&app, &video_id, &buffer_key, &buf).await;
+        let result =
+            fill_remaining_buffer(&app, &video_id, &buffer_key, &buf, initial_info).await;
         {
             let mut state = buf.inner.write().await;
             state.downloading = false;
@@ -879,6 +880,7 @@ async fn fill_remaining_buffer(
     video_id: &str,
     buffer_key: &str,
     buf: &Arc<TrackBuffer>,
+    initial_info: Option<StreamInfo>,
 ) -> Result<(), String> {
     let db = app
         .try_state::<Database>()
@@ -887,10 +889,28 @@ async fn fill_remaining_buffer(
         .try_state::<YtMusicService>()
         .ok_or_else(|| "ytmusic unavailable".to_string())?;
     let settings = db.get_settings().map_err(|e| e.to_string())?;
-    let mut info = ytm
-        .resolve_stream(video_id, &settings, &db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut info = match initial_info {
+        Some(i) => i,
+        None => ytm
+            .resolve_stream(video_id, &settings, &db)
+            .await
+            .map_err(|e| e.to_string())?,
+    };
+    {
+        let state = buf.inner.read().await;
+        let expected_mime = state.mime.split(';').next().unwrap_or("").trim();
+        let actual_mime = info.mime.split(';').next().unwrap_or("").trim();
+        if !expected_mime.is_empty()
+            && !actual_mime.is_empty()
+            && !expected_mime.eq_ignore_ascii_case(actual_mime)
+        {
+            drop(state);
+            if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                cache.remove(buffer_key).await;
+            }
+            return Err("stream format changed before background fill".to_string());
+        }
+    }
 
     loop {
         if buf.cancelled.load(Ordering::Relaxed) {
@@ -1354,6 +1374,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             video_id.to_string(),
             buffer_key,
             Arc::clone(&buf),
+            Some(info.clone()),
         );
     } else if is_complete && settings.audio_cache_max_mb > 0 {
         commit_buffer_to_disk(
@@ -1733,5 +1754,24 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&tmp_file);
+
+        // Buffered out-of-bounds response also includes Content-Range: bytes */<available>
+        let state = TrackBufferState {
+            data: vec![1u8; 32],
+            total_size: Some(64),
+            mime: "audio/mp4".to_string(),
+            complete: false,
+            failed: false,
+            downloading: false,
+        };
+        let buf_416 = build_buffered_response(&state, 40, None, true, "*");
+        assert_eq!(buf_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            buf_416
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes */32")
+        );
     }
 }

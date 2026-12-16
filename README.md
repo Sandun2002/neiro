@@ -44,7 +44,7 @@ pnpm.cmd tauri dev
 # Typecheck & Svelte diagnostics
 pnpm.cmd check
 
-# Run Rust unit tests (37 tests across DB, YTM auth/InnerTube, media range/cache, LRC, local scanner & downloads)
+# Run Rust unit tests (40 tests across DB, YTM auth/InnerTube, media range/cache, LRC, local scanner & downloads)
 pnpm.cmd test:rust
 
 # Build production LTO binary & Windows NSIS installer

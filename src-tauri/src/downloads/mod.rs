@@ -48,12 +48,14 @@ impl DownloadManager {
         (flag, notify)
     }
 
-    fn unregister(&self, id: &str, flag: &Arc<AtomicBool>) {
+    fn unregister(&self, id: &str, flag: &Arc<AtomicBool>) -> bool {
         if let Ok(mut guard) = self.active.lock() {
             if guard.get(id).is_some_and(|(cur, _)| Arc::ptr_eq(cur, flag)) {
                 guard.remove(id);
+                return true;
             }
         }
+        false
     }
 }
 
@@ -158,16 +160,22 @@ async fn run_download_job(
 
     let db = app.state::<Database>();
     let manager = app.state::<DownloadManager>();
-    manager.unregister(&item.id, &cancel_flag);
+    let was_active = manager.unregister(&item.id, &cancel_flag);
 
     if cancel_flag.load(Ordering::Relaxed) {
         if let Ok(ref final_path) = result {
             let _ = tokio::fs::remove_file(final_path).await;
         }
+        if !was_active {
+            return;
+        }
         item.state = "cancelled".to_string();
         item.path = None;
         item.error = None;
     } else {
+        if !was_active {
+            return;
+        }
         match result {
             Ok(final_path) => {
                 item.state = "completed".to_string();
@@ -304,6 +312,10 @@ async fn execute_download_inner(
         if let Some(total) = total_bytes.filter(|&t| t > 0) {
             let pct = (downloaded as f64 / total as f64).min(0.99);
             if pct - last_pct >= 0.04 || last_emit.elapsed() >= Duration::from_millis(250) {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    drop(file);
+                    return Err(AppError::Internal("cancelled".into()));
+                }
                 last_pct = pct;
                 last_emit = Instant::now();
                 item.progress = pct;
@@ -332,6 +344,9 @@ async fn execute_download_inner(
     let final_path = unique_dest_path(dir, base_name, final_ext);
 
     if item.format == "mp3" || (item.format == "m4a" && source_ext != "m4a") {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err(AppError::Internal("cancelled".into()));
+        }
         item.state = "converting".to_string();
         item.progress = 0.99;
         item.updated_at = Utc::now().timestamp_millis();
