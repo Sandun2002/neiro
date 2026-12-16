@@ -10,6 +10,7 @@ import {
   type AudioCacheStats,
   type DownloadItem,
   type HistoryEntry,
+  type HomeFeed,
   type HomeShelf,
   type LibrarySearchResult,
   type LocalFolder,
@@ -194,6 +195,9 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
       return { tracks: [], playlists: [] } as T;
     case "provider_home":
       return [] as T;
+    case "ytm_get_home_feed":
+    case "ytm_get_home_continuation":
+      return { chips: [], shelves: [], continuation: null } as T;
     case "provider_search":
       return { tracks: [], albums: [], artists: [], playlists: [] } as T;
     case "provider_suggest":
@@ -292,6 +296,10 @@ export const api = {
   searchLibrary: (query: string) => call<LibrarySearchResult>("library_search", { query }),
 
   getHome: () => call<HomeShelf[]>("provider_home"),
+  getHomeFeed: (params?: string | null) =>
+    call<HomeFeed>("ytm_get_home_feed", { params: params ?? null }),
+  getHomeContinuation: (continuation: string) =>
+    call<HomeFeed>("ytm_get_home_continuation", { continuation }),
   search: (query: string, filter?: string) =>
     call<SearchResults>("provider_search", { query, filter }),
   suggest: (query: string) => call<string[]>("provider_suggest", { query }),

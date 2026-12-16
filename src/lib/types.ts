@@ -193,6 +193,18 @@ export interface HomeShelf {
   items: ShelfItem[];
 }
 
+export interface HomeChip {
+  title: string;
+  params: string;
+  selected: boolean;
+}
+
+export interface HomeFeed {
+  chips: HomeChip[];
+  shelves: HomeShelf[];
+  continuation: string | null;
+}
+
 export interface SearchResults {
   tracks: Track[];
   albums: AlbumSummary[];

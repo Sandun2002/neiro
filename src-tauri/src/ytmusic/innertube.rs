@@ -8,9 +8,9 @@ use serde_json::{json, Value};
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    AlbumDetail, AlbumRef, AlbumSummary, ArtistDetail, ArtistRef, ArtistSummary, HomeShelf,
-    PlaylistPage, RemotePlaylistDetail, RemotePlaylistSummary, SearchResults, ShelfItem, Track,
-    YtmAccountStatus, YtmCookie,
+    AlbumDetail, AlbumRef, AlbumSummary, ArtistDetail, ArtistRef, ArtistSummary, HomeChip,
+    HomeFeed, HomeShelf, PlaylistPage, RemotePlaylistDetail, RemotePlaylistSummary,
+    SearchResults, ShelfItem, Track, YtmAccountStatus, YtmCookie,
 };
 use crate::ytmusic::auth::{compute_sapisidhash, cookie_header, is_signed_in_cookies, ORIGIN};
 
@@ -238,6 +238,79 @@ impl InnerTubeClient {
             )
             .await?;
         Ok(parse_home_shelves(&data))
+    }
+
+    pub async fn fetch_home_feed(
+        &self,
+        params: Option<&str>,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<HomeFeed> {
+        let mut body = json!({ "browseId": "FEmusic_home" });
+        if let Some(p) = params.filter(|s| !s.trim().is_empty()) {
+            body["params"] = json!(p);
+        }
+
+        let data = self.post("browse", body, cookies, Some(account)).await?;
+        let chips = parse_home_chips(&data);
+        let mut shelves = parse_home_shelves(&data);
+        let mut continuation = extract_home_continuation(&data);
+
+        // Auto-fetch up to 3 continuation pages so Home matches music.youtube.com
+        let mut seen_tokens = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let Some(token) = continuation.clone() else {
+                break;
+            };
+            if !seen_tokens.insert(token.clone()) {
+                break;
+            }
+            let Ok(page) = self
+                .post(
+                    "browse",
+                    json!({ "continuation": token }),
+                    cookies,
+                    Some(account),
+                )
+                .await
+            else {
+                break;
+            };
+            let more = parse_home_shelves(&page);
+            for shelf in more {
+                if !shelves.iter().any(|s| s.title == shelf.title) {
+                    shelves.push(shelf);
+                }
+            }
+            continuation = extract_home_continuation(&page);
+        }
+
+        Ok(HomeFeed {
+            chips,
+            shelves,
+            continuation,
+        })
+    }
+
+    pub async fn fetch_home_continuation(
+        &self,
+        continuation: &str,
+        cookies: &[YtmCookie],
+        account: &YtmAccountStatus,
+    ) -> AppResult<HomeFeed> {
+        let page = self
+            .post(
+                "browse",
+                json!({ "continuation": continuation }),
+                cookies,
+                Some(account),
+            )
+            .await?;
+        Ok(HomeFeed {
+            chips: Vec::new(),
+            shelves: parse_home_shelves(&page),
+            continuation: extract_home_continuation(&page),
+        })
     }
 
     pub async fn search(
@@ -1232,6 +1305,54 @@ pub fn parse_home_shelves(data: &Value) -> Vec<HomeShelf> {
     shelves
 }
 
+pub fn parse_home_chips(data: &Value) -> Vec<HomeChip> {
+    let mut chip_clouds = Vec::new();
+    collect_objects(data, "chipCloudRenderer", &mut chip_clouds);
+    let mut chips = Vec::new();
+    for cloud in chip_clouds {
+        let Some(arr) = cloud["chips"].as_array() else {
+            continue;
+        };
+        for entry in arr {
+            let Some(chip) = entry.get("chipCloudChipRenderer") else {
+                continue;
+            };
+            let Some(title) = runs_text(&chip["text"]) else {
+                continue;
+            };
+            let params = chip["navigationEndpoint"]["browseEndpoint"]["params"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            if title.is_empty() || params.is_empty() {
+                continue;
+            }
+            let selected = chip["isSelected"].as_bool().unwrap_or(false);
+            if !chips.iter().any(|c: &HomeChip| c.title == title) {
+                chips.push(HomeChip {
+                    title,
+                    params,
+                    selected,
+                });
+            }
+        }
+    }
+    chips
+}
+
+pub fn extract_home_continuation(data: &Value) -> Option<String> {
+    let mut tokens = Vec::new();
+    collect_objects(data, "nextContinuationData", &mut tokens);
+    for tok in tokens {
+        if let Some(c) = tok["continuation"].as_str() {
+            if !c.is_empty() {
+                return Some(c.to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn parse_search_results(data: &Value) -> SearchResults {
     let mut results = SearchResults::default();
 
@@ -1600,6 +1721,62 @@ fn parse_radio_tracks(data: &Value) -> Vec<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_home_chips_and_continuation() {
+        let sample = json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "header": {
+                                        "chipCloudRenderer": {
+                                            "chips": [
+                                                {
+                                                    "chipCloudChipRenderer": {
+                                                        "text": { "runs": [{ "text": "Energize" }] },
+                                                        "isSelected": false,
+                                                        "navigationEndpoint": {
+                                                            "browseEndpoint": { "browseId": "FEmusic_home", "params": "ggMPOg1uX1JOQWZFeDByc2Jm" }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "chipCloudChipRenderer": {
+                                                        "text": { "runs": [{ "text": "Relax" }] },
+                                                        "isSelected": true,
+                                                        "navigationEndpoint": {
+                                                            "browseEndpoint": { "browseId": "FEmusic_home", "params": "ggMPOg1uX1NPTUVfUkVMQVhfUEFSQU0=" }
+                                                        }
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "continuations": [{
+                                        "nextContinuationData": { "continuation": "4qmFsgI_HOME_TOKEN" }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let chips = parse_home_chips(&sample);
+        assert_eq!(chips.len(), 2);
+        assert_eq!(chips[0].title, "Energize");
+        assert!(!chips[0].selected);
+        assert_eq!(chips[1].title, "Relax");
+        assert!(chips[1].selected);
+        assert_eq!(
+            extract_home_continuation(&sample).as_deref(),
+            Some("4qmFsgI_HOME_TOKEN")
+        );
+    }
 
     #[test]
     fn normalize_playlist_browse_id_maps_lm_to_vllm() {

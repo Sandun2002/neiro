@@ -3,7 +3,7 @@ import { playerStore } from "./player.svelte";
 import type {
   AlbumDetail,
   ArtistDetail,
-  HomeShelf,
+  HomeFeed,
   LibrarySearchResult,
   NavRoute,
   RemotePlaylistDetail,
@@ -50,7 +50,8 @@ function pruneRecord<T>(rec: Record<string, T>, order: string[], limit: number):
 }
 
 class ViewCacheStore {
-  homeShelves = $state<HomeShelf[] | null>(null);
+  homeFeed = $state<HomeFeed | null>(null);
+  homeActiveChip = $state<string | null>(null);
   homeAuthKey = $state<string | null>(null);
 
   searchQuery = $state("");
@@ -98,9 +99,10 @@ class ViewCacheStore {
     this.scrollPositions.set(routeKey(route), top);
   }
 
-  setHome(authKey: string, shelves: HomeShelf[]): void {
+  setHomeFeed(authKey: string, activeChip: string | null, feed: HomeFeed): void {
     this.homeAuthKey = authKey;
-    this.homeShelves = shelves;
+    this.homeActiveChip = activeChip;
+    this.homeFeed = feed;
   }
 
   getPlaylist(id: string): RemotePlaylistDetail | null {

@@ -224,6 +224,8 @@ pub fn run() {
             commands::library_clear_history,
             commands::library_search,
             commands::provider_home,
+            commands::ytm_get_home_feed,
+            commands::ytm_get_home_continuation,
             commands::provider_search,
             commands::provider_suggest,
             commands::provider_album,

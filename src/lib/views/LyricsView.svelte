@@ -11,25 +11,29 @@
   const liked = $derived(libraryStore.isLiked(track?.id));
 </script>
 
-<div class="h-full min-h-[460px] flex flex-col relative pb-4">
+<div class="relative h-full w-full overflow-hidden select-none">
+  <!-- Unified full-bleed blurred album backdrop (clipped cleanly inside container) -->
   {#if track?.coverUrl}
     <img
       src={track.coverUrl}
       alt=""
       aria-hidden="true"
-      class="pointer-events-none fixed inset-0 size-full object-cover opacity-25 blur-[96px] scale-125 saturate-150 z-0"
+      class="pointer-events-none absolute inset-0 size-full object-cover opacity-40 blur-[110px] scale-125 saturate-150 transition-opacity duration-700"
     />
   {/if}
   <div
-    class="pointer-events-none fixed inset-0 bg-gradient-to-b from-black/50 via-black/65 to-black/85 z-0"
+    class="pointer-events-none absolute inset-0 bg-gradient-to-br from-black/55 via-[#0b0b0e]/75 to-black/90"
     aria-hidden="true"
   ></div>
 
-  <div class="relative z-10 flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-10 items-stretch">
-    <!-- Left Track Spotlight -->
-    <div class="flex flex-col justify-center space-y-5">
+  <!-- Centered Stage -->
+  <div
+    class="relative z-10 h-full max-w-6xl mx-auto px-8 lg:px-14 py-8 grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] gap-10 lg:gap-16 items-center"
+  >
+    <!-- Left: Artwork & Track Metadata -->
+    <div class="flex flex-col items-start justify-center space-y-6">
       <div
-        class="aspect-square w-full max-w-[300px] rounded-2xl overflow-hidden bg-white/[0.05] shadow-[0_24px_60px_rgba(0,0,0,0.6)] ring-1 ring-white/[0.08] grid place-items-center"
+        class="aspect-square w-full max-w-[330px] rounded-2xl overflow-hidden bg-white/[0.06] shadow-[0_32px_80px_rgba(0,0,0,0.65)] ring-1 ring-white/[0.1] grid place-items-center"
       >
         <CoverImage
           src={track?.coverUrl}
@@ -38,16 +42,16 @@
           class="size-full object-cover"
           fallbackIcon="disc"
           fallbackSize={56}
-          fallbackClass="text-[var(--fg-2)] opacity-75"
+          fallbackClass="text-white/40"
         />
       </div>
 
       {#if track}
-        <div class="space-y-1.5 max-w-[300px]">
-          <h1 class="font-display text-2xl font-bold text-[var(--fg-0)] leading-tight">
+        <div class="space-y-1.5 w-full max-w-[330px]">
+          <h1 class="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-white leading-tight line-clamp-2">
             {track.title}
           </h1>
-          <div class="text-sm text-[var(--fg-1)]">
+          <div class="text-sm text-white/70 truncate">
             {#if track.artists.length > 0}
               {#each track.artists as artist, i}
                 {#if i > 0}<span>, </span>{/if}
@@ -55,7 +59,7 @@
                   <button
                     type="button"
                     onclick={() => artist.id && appStore.navigate({ kind: "artist", id: artist.id })}
-                    class="hover:text-[var(--accent)] hover:underline"
+                    class="hover:text-white hover:underline"
                   >
                     {artist.name}
                   </button>
@@ -68,12 +72,12 @@
             {/if}
           </div>
           {#if track.album?.name}
-            <div class="text-xs text-[var(--fg-2)]">
+            <div class="text-xs text-white/45 truncate">
               {#if track.album.id}
                 <button
                   type="button"
                   onclick={() => track.album?.id && appStore.navigate({ kind: "album", id: track.album.id })}
-                  class="hover:text-[var(--fg-0)] hover:underline"
+                  class="hover:text-white/80 hover:underline"
                 >
                   {track.album.name}
                 </button>
@@ -95,9 +99,9 @@
             <button
               type="button"
               onclick={() => void libraryStore.toggleLike(track)}
-              class="size-10 grid place-items-center rounded-full bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 transition {liked
-                ? 'text-[var(--accent)]'
-                : 'text-[var(--fg-1)]'}"
+              class="size-10 grid place-items-center rounded-full bg-white/[0.08] hover:bg-white/[0.15] active:scale-95 transition {liked
+                ? 'text-rose-400'
+                : 'text-white/70'}"
               aria-label="Toggle like"
             >
               <Icon name={liked ? "heart-filled" : "heart"} size={16} />
@@ -107,8 +111,8 @@
       {/if}
     </div>
 
-    <!-- Right Synced Lyrics Stage (Borderless) -->
-    <div class="min-h-0 flex flex-col">
+    <!-- Right: Borderless Synced Lyrics -->
+    <div class="h-full min-h-0 max-w-2xl w-full flex flex-col">
       <LyricsPanel mode="immersive" />
     </div>
   </div>

@@ -11,10 +11,10 @@ use crate::lyrics;
 use crate::media_protocol::AudioBufferCache;
 use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
-    HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
-    PlaylistPage, PlaylistSummary, PresencePayload, QueueSnapshot, RemotePlaylistDetail,
-    RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta, ToolDiagnostics,
-    ToolsUpdateResult, Track, WindowRuntimeState, YtmAccountStatus,
+    HomeFeed, HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult,
+    PlaylistDetail, PlaylistPage, PlaylistSummary, PresencePayload, QueueSnapshot,
+    RemotePlaylistDetail, RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta,
+    ToolDiagnostics, ToolsUpdateResult, Track, WindowRuntimeState, YtmAccountStatus,
 };
 use crate::presence::PresenceManager;
 use crate::window::{self, WindowManager};
@@ -231,6 +231,24 @@ pub async fn provider_home(
     ytm: State<'_, YtMusicService>,
 ) -> AppResult<Vec<HomeShelf>> {
     ytm.home(&db).await
+}
+
+#[tauri::command]
+pub async fn ytm_get_home_feed(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    params: Option<String>,
+) -> AppResult<HomeFeed> {
+    ytm.home_feed(&db, params.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn ytm_get_home_continuation(
+    db: State<'_, Database>,
+    ytm: State<'_, YtMusicService>,
+    continuation: String,
+) -> AppResult<HomeFeed> {
+    ytm.home_continuation(&db, &continuation).await
 }
 
 #[tauri::command]

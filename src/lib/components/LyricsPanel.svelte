@@ -156,9 +156,9 @@
     </div>
   {:else}
     <!-- Toolbar -->
-    <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)] shrink-0">
-      <div class="flex items-center gap-2 min-w-0">
-        <span class="font-mono-num text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--fg-1)] truncate">
+    {#if mode === "immersive"}
+      <div class="flex items-center justify-end gap-1.5 pt-1 pb-2 shrink-0 opacity-40 hover:opacity-100 transition-opacity duration-200">
+        <span class="font-mono-num text-[10px] px-2.5 py-1 rounded-full bg-white/[0.06] text-white/75 truncate">
           {#if loading}
             Searching lyrics...
           {:else if lyrics?.kind === "synced"}
@@ -171,15 +171,13 @@
             No lyrics
           {/if}
         </span>
-      </div>
 
-      <div class="flex items-center gap-1">
         {#if lyrics?.kind === "synced"}
-          <div class="flex items-center rounded-lg bg-white/[0.04] border border-[var(--border-subtle)] px-1 h-7 text-[10px] font-mono-num">
+          <div class="flex items-center rounded-full bg-white/[0.06] px-1.5 h-6 text-[10px] font-mono-num">
             <button
               type="button"
               onclick={() => void nudgeOffset(-200)}
-              class="px-1.5 text-[var(--fg-2)] hover:text-[var(--fg-0)]"
+              class="px-1.5 text-white/60 hover:text-white"
               title="Delay lyrics (-0.2s)"
             >
               -0.2s
@@ -187,7 +185,7 @@
             <button
               type="button"
               onclick={() => void nudgeOffset(0)}
-              class="px-1 text-[var(--fg-1)] hover:text-[var(--accent)]"
+              class="px-1 text-white/85 hover:text-white"
               title="Reset offset"
             >
               {lyrics.offsetMs === 0 ? "0.0s" : `${(lyrics.offsetMs / 1000).toFixed(1)}s`}
@@ -195,7 +193,7 @@
             <button
               type="button"
               onclick={() => void nudgeOffset(200)}
-              class="px-1.5 text-[var(--fg-2)] hover:text-[var(--fg-0)]"
+              class="px-1.5 text-white/60 hover:text-white"
               title="Advance lyrics (+0.2s)"
             >
               +0.2s
@@ -207,14 +205,72 @@
           type="button"
           onclick={() => void loadLyrics(true)}
           disabled={loading}
-          class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:bg-white/[0.06] disabled:opacity-40 transition"
+          class="size-6 grid place-items-center rounded-full bg-white/[0.06] text-white/70 hover:text-white hover:bg-white/[0.12] disabled:opacity-40 transition"
           title="Refetch lyrics"
           aria-label="Refetch lyrics"
         >
-          <Icon name="refresh" size={13} />
+          <Icon name="refresh" size={12} />
         </button>
+      </div>
+    {:else}
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)] shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="font-mono-num text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] border border-[var(--border-subtle)] text-[var(--fg-1)] truncate">
+            {#if loading}
+              Searching lyrics...
+            {:else if lyrics?.kind === "synced"}
+              {lyrics.source ?? "LRCLIB"} · Synced
+            {:else if lyrics?.kind === "plain"}
+              {lyrics.source ?? "Plain"} · Unsynced
+            {:else if lyrics?.kind === "instrumental"}
+              Instrumental
+            {:else}
+              No lyrics
+            {/if}
+          </span>
+        </div>
 
-        {#if mode === "compact"}
+        <div class="flex items-center gap-1">
+          {#if lyrics?.kind === "synced"}
+            <div class="flex items-center rounded-lg bg-white/[0.04] border border-[var(--border-subtle)] px-1 h-7 text-[10px] font-mono-num">
+              <button
+                type="button"
+                onclick={() => void nudgeOffset(-200)}
+                class="px-1.5 text-[var(--fg-2)] hover:text-[var(--fg-0)]"
+                title="Delay lyrics (-0.2s)"
+              >
+                -0.2s
+              </button>
+              <button
+                type="button"
+                onclick={() => void nudgeOffset(0)}
+                class="px-1 text-[var(--fg-1)] hover:text-[var(--accent)]"
+                title="Reset offset"
+              >
+                {lyrics.offsetMs === 0 ? "0.0s" : `${(lyrics.offsetMs / 1000).toFixed(1)}s`}
+              </button>
+              <button
+                type="button"
+                onclick={() => void nudgeOffset(200)}
+                class="px-1.5 text-[var(--fg-2)] hover:text-[var(--fg-0)]"
+                title="Advance lyrics (+0.2s)"
+              >
+                +0.2s
+              </button>
+            </div>
+          {/if}
+
+          <button
+            type="button"
+            onclick={() => void loadLyrics(true)}
+            disabled={loading}
+            class="size-7 grid place-items-center rounded-lg text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:bg-white/[0.06] disabled:opacity-40 transition"
+            title="Refetch lyrics"
+            aria-label="Refetch lyrics"
+          >
+            <Icon name="refresh" size={13} />
+          </button>
+
           <button
             type="button"
             onclick={() => appStore.navigate({ kind: "lyrics" })}
@@ -224,9 +280,9 @@
           >
             <Icon name="maximize" size={13} />
           </button>
-        {/if}
+        </div>
       </div>
-    </div>
+    {/if}
 
     <!-- Body -->
     <div
@@ -234,11 +290,11 @@
       aria-label="Lyrics"
       onwheel={onUserScroll}
       ontouchmove={onUserScroll}
-      class="relative flex-1 min-h-0 overflow-y-auto scroll-quiet py-6 {mode === 'immersive'
-        ? 'space-y-4 pr-4'
-        : 'space-y-3 pr-1'}"
+      class="relative flex-1 min-h-0 overflow-y-auto scroll-quiet {mode === 'immersive'
+        ? 'py-[28vh] space-y-5 pr-4'
+        : 'py-6 space-y-3 pr-1'}"
       style={mode === "immersive"
-        ? "mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 86%, transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 86%, transparent 100%);"
+        ? "mask-image: linear-gradient(to bottom, transparent 0%, black 16%, black 82%, transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 16%, black 82%, transparent 100%);"
         : undefined}
     >
       {#if loading}
@@ -262,23 +318,28 @@
         {#each lyrics.lines as line, idx (`${line.timeMs}-${idx}`)}
           {@const active = idx === activeLineIndex}
           {@const passed = activeLineIndex >= 0 && idx < activeLineIndex}
+          {@const isGap = !line.text.trim()}
           <button
             bind:this={lineEls[idx]}
             type="button"
             onclick={() => seekToLine(line.timeMs)}
             class="block w-full text-left rounded-xl px-2 py-1 transition-all duration-300 ease-[var(--ease-out-expo)] {mode === 'immersive'
-              ? active
-                ? 'text-2xl sm:text-[28px] font-semibold tracking-tight leading-snug text-white'
-                : passed
-                  ? 'text-xl sm:text-2xl font-display font-medium leading-snug text-white/35 hover:text-white/70'
-                  : 'text-xl sm:text-2xl font-display font-medium leading-snug text-white/50 hover:text-white/80'
+              ? isGap
+                ? active
+                  ? 'text-lg tracking-[0.25em] text-white/80 animate-pulse'
+                  : 'text-lg tracking-[0.25em] text-white/30'
+                : active
+                  ? 'text-[28px] sm:text-[34px] font-bold tracking-tight leading-[1.22] text-white origin-left'
+                  : passed
+                    ? 'text-[22px] sm:text-[26px] font-semibold tracking-tight leading-[1.28] text-white/25 hover:text-white/65'
+                    : 'text-[22px] sm:text-[26px] font-semibold tracking-tight leading-[1.28] text-white/45 hover:text-white/80'
               : active
                 ? 'text-base font-display font-semibold leading-snug text-white'
                 : passed
                   ? 'text-base font-display font-medium leading-snug text-[var(--fg-2)] opacity-60 hover:opacity-95 hover:text-[var(--fg-1)]'
                   : 'text-base font-display font-medium leading-snug text-[var(--fg-1)] opacity-50 hover:opacity-90'}"
           >
-            {line.text || "•••"}
+            {line.text.trim() ? line.text : "•••"}
           </button>
         {/each}
       {:else if lyrics?.plain}

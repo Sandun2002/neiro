@@ -6,8 +6,8 @@ pub mod stream;
 use crate::db::Database;
 use crate::error::AppResult;
 use crate::models::{
-    AlbumDetail, AppSettings, ArtistDetail, HomeShelf, PlaylistPage, RemotePlaylistDetail,
-    SearchResults, StreamInfo, Track, YtmAccountStatus, YtmCookie,
+    AlbumDetail, AppSettings, ArtistDetail, HomeFeed, HomeShelf, PlaylistPage,
+    RemotePlaylistDetail, SearchResults, StreamInfo, Track, YtmAccountStatus, YtmCookie,
 };
 use innertube::InnerTubeClient;
 use stream::StreamCache;
@@ -34,6 +34,26 @@ impl YtMusicService {
     pub async fn home(&self, db: &Database) -> AppResult<Vec<HomeShelf>> {
         let (cookies, account) = self.auth_context(db)?;
         self.client.fetch_home(&cookies, &account).await
+    }
+
+    pub async fn home_feed(
+        &self,
+        db: &Database,
+        params: Option<&str>,
+    ) -> AppResult<HomeFeed> {
+        let (cookies, account) = self.auth_context(db)?;
+        self.client.fetch_home_feed(params, &cookies, &account).await
+    }
+
+    pub async fn home_continuation(
+        &self,
+        db: &Database,
+        continuation: &str,
+    ) -> AppResult<HomeFeed> {
+        let (cookies, account) = self.auth_context(db)?;
+        self.client
+            .fetch_home_continuation(continuation, &cookies, &account)
+            .await
     }
 
     pub async fn search(

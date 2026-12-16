@@ -308,6 +308,22 @@ pub struct HomeShelf {
     pub items: Vec<ShelfItem>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeChip {
+    pub title: String,
+    pub params: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeFeed {
+    pub chips: Vec<HomeChip>,
+    pub shelves: Vec<HomeShelf>,
+    pub continuation: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {
