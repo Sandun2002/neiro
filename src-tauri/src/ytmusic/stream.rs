@@ -469,7 +469,7 @@ async fn run_ytdlp(
     extractor_args: Option<&str>,
     url_prefix: &str,
 ) -> AppResult<StreamInfo> {
-    let mut cmd = Command::new("yt-dlp");
+    let mut cmd = Command::new(crate::tools::ytdlp_binary());
     cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);

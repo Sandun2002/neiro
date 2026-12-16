@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from "$lib/components/Icon.svelte";
-  import { api } from "$lib/ipc";
+  import { api, listenToolsUpdated } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import { THEME_ARCHETYPES } from "$lib/theme/archetypes";
@@ -21,27 +21,46 @@
   let cacheStats = $state<AudioCacheStats>({ totalBytes: 0, trackCount: 0 });
   let clearingCache = $state(false);
   let tools = $state<ToolDiagnostics | null>(null);
+  let updatingTools = $state(false);
+
+  async function refreshTools() {
+    try {
+      tools = await api.checkTools();
+    } catch {
+      tools = {
+        ytdlpAvailable: false,
+        ytdlpVersion: null,
+        ffmpegAvailable: false,
+        ffmpegVersion: null,
+      };
+    }
+  }
 
   $effect(() => {
+    let disposed = false;
+    let stopListen: (() => void) | undefined;
+
     void api
       .getCacheStats()
       .then((st) => {
-        cacheStats = st;
+        if (!disposed) cacheStats = st;
       })
       .catch(() => {});
-    void api
-      .checkTools()
-      .then((diag) => {
-        tools = diag;
-      })
-      .catch(() => {
-        tools = {
-          ytdlpAvailable: false,
-          ytdlpVersion: null,
-          ffmpegAvailable: false,
-          ffmpegVersion: null,
-        };
-      });
+    void refreshTools();
+    void listenToolsUpdated(() => {
+      if (!disposed) void refreshTools();
+    }).then((stop) => {
+      if (disposed) {
+        stop();
+      } else {
+        stopListen = stop;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      stopListen?.();
+    };
   });
 
   $effect(() => {
@@ -67,6 +86,30 @@
       appStore.toast(`Failed to clear cache: ${String(err)}`, "warning");
     } finally {
       clearingCache = false;
+    }
+  }
+
+  async function updateToolsNow() {
+    updatingTools = true;
+    try {
+      const res = await api.updateTools(true);
+      await refreshTools();
+      const ytdlpSummary = res.ytdlpUpdated
+        ? `yt-dlp updated to v${res.ytdlpVersion ?? "latest"}`
+        : `yt-dlp: ${res.ytdlpMessage.toLowerCase()}`;
+      const ffmpegSummary = res.ffmpegUpdated
+        ? `ffmpeg updated to v${res.ffmpegVersion ?? "latest"}`
+        : `ffmpeg: ${res.ffmpegMessage.toLowerCase()}`;
+      const hasError =
+        res.ytdlpMessage.startsWith("Error:") || res.ffmpegMessage.startsWith("Error:");
+      appStore.toast(
+        `${ytdlpSummary} · ${ffmpegSummary}`,
+        hasError ? "warning" : res.ytdlpUpdated || res.ffmpegUpdated ? "success" : "info"
+      );
+    } catch (err) {
+      appStore.toast(`Tool update failed: ${String(err)}`, "warning");
+    } finally {
+      updatingTools = false;
     }
   }
 
@@ -337,6 +380,29 @@
           <span class="size-4 rounded-full bg-white shadow-sm"></span>
         </span>
       </button>
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.autoUpdateTools}
+        onclick={() =>
+          void appStore.updateSettings({ autoUpdateTools: !s.autoUpdateTools })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition sm:col-span-2"
+      >
+        <div>
+          <div class="text-xs font-medium text-[var(--fg-0)]">Auto-update yt-dlp & ffmpeg</div>
+          <div class="text-[11px] text-[var(--fg-2)]">
+            Keep streaming and transcoding tools updated daily in the background
+          </div>
+        </div>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.autoUpdateTools
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
     </div>
   </section>
 
@@ -542,6 +608,29 @@
           <span class="size-4 rounded-full bg-white shadow-sm"></span>
         </span>
       </button>
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.autoUpdateTools}
+        onclick={() =>
+          void appStore.updateSettings({ autoUpdateTools: !s.autoUpdateTools })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition sm:col-span-2"
+      >
+        <div>
+          <div class="text-xs font-medium text-[var(--fg-0)]">Auto-update yt-dlp & ffmpeg</div>
+          <div class="text-[11px] text-[var(--fg-2)]">
+            Keep streaming and transcoding tools updated daily in the background
+          </div>
+        </div>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.autoUpdateTools
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
     </div>
   </section>
 
@@ -629,6 +718,29 @@
         </div>
         <span
           class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.discordRpc
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-white/15 justify-start'}"
+        >
+          <span class="size-4 rounded-full bg-white shadow-sm"></span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={s.autoUpdateTools}
+        onclick={() =>
+          void appStore.updateSettings({ autoUpdateTools: !s.autoUpdateTools })}
+        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition sm:col-span-2"
+      >
+        <div>
+          <div class="text-xs font-medium text-[var(--fg-0)]">Auto-update yt-dlp & ffmpeg</div>
+          <div class="text-[11px] text-[var(--fg-2)]">
+            Keep streaming and transcoding tools updated daily in the background
+          </div>
+        </div>
+        <span
+          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.autoUpdateTools
             ? 'bg-[var(--accent)] justify-end'
             : 'bg-white/15 justify-start'}"
         >
@@ -749,6 +861,19 @@
             Missing on PATH
           </span>
         {/if}
+      </div>
+      <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[var(--border-subtle)]">
+        <span class="text-[11px] font-sans text-[var(--fg-2)]">
+          Downloads verified binaries to Neiro app data (no admin rights needed)
+        </span>
+        <button
+          type="button"
+          disabled={updatingTools}
+          onclick={() => void updateToolsNow()}
+          class="h-7 px-3 rounded-lg text-[11px] font-sans font-medium bg-white/[0.08] hover:bg-white/[0.14] border border-[var(--border-subtle)] text-[var(--fg-0)] disabled:opacity-45 transition"
+        >
+          {updatingTools ? "Updating..." : "Update Tools"}
+        </button>
       </div>
     </div>
   </section>

@@ -124,6 +124,10 @@ fn default_audio_cache_max_mb() -> u32 {
     2048
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -151,6 +155,8 @@ pub struct AppSettings {
     pub download_format: String,
     pub effects: AudioEffects,
     pub onboarded: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_tools: bool,
 }
 
 impl Default for AppSettings {
@@ -179,6 +185,7 @@ impl Default for AppSettings {
             download_format: "original".to_string(),
             effects: AudioEffects::default(),
             onboarded: false,
+            auto_update_tools: true,
         }
     }
 }
@@ -493,4 +500,15 @@ pub struct ToolDiagnostics {
     pub ytdlp_version: Option<String>,
     pub ffmpeg_available: bool,
     pub ffmpeg_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsUpdateResult {
+    pub ytdlp_updated: bool,
+    pub ytdlp_version: Option<String>,
+    pub ytdlp_message: String,
+    pub ffmpeg_updated: bool,
+    pub ffmpeg_version: Option<String>,
+    pub ffmpeg_message: String,
 }

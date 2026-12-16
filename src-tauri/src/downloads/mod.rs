@@ -429,7 +429,7 @@ async fn transcode_with_ffmpeg(
         return Err(AppError::Internal("cancelled".into()));
     }
 
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(crate::tools::ffmpeg_binary());
     cmd.kill_on_drop(true);
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::piped());

@@ -97,6 +97,7 @@ export interface AppSettings {
   downloadFormat: "original" | "m4a" | "mp3" | string;
   effects: AudioEffects;
   onboarded: boolean;
+  autoUpdateTools: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -132,6 +133,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     enabled: true,
   },
   onboarded: true,
+  autoUpdateTools: true,
 };
 
 export interface WindowRuntimeState {
@@ -320,6 +322,15 @@ export interface ToolDiagnostics {
   ytdlpVersion: string | null;
   ffmpegAvailable: boolean;
   ffmpegVersion: string | null;
+}
+
+export interface ToolsUpdateResult {
+  ytdlpUpdated: boolean;
+  ytdlpVersion: string | null;
+  ytdlpMessage: string;
+  ffmpegUpdated: boolean;
+  ffmpegVersion: string | null;
+  ffmpegMessage: string;
 }
 
 export type NavRoute =

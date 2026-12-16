@@ -13,8 +13,8 @@ use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
     HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult, PlaylistDetail,
     PlaylistPage, PlaylistSummary, PresencePayload, QueueSnapshot, RemotePlaylistDetail,
-    RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta, ToolDiagnostics, Track,
-    WindowRuntimeState, YtmAccountStatus,
+    RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta, ToolDiagnostics,
+    ToolsUpdateResult, Track, WindowRuntimeState, YtmAccountStatus,
 };
 use crate::presence::PresenceManager;
 use crate::window::{self, WindowManager};
@@ -725,7 +725,7 @@ pub fn queue_save(db: State<'_, Database>, snapshot: QueueSnapshot) -> AppResult
     db.save_queue_state(&snapshot)
 }
 
-async fn probe_tool(binary: &str, arg: &str) -> (bool, Option<String>) {
+async fn probe_tool(binary: &std::path::Path, arg: &str) -> (bool, Option<String>) {
     let mut cmd = tokio::process::Command::new(binary);
     cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
@@ -751,17 +751,33 @@ async fn probe_tool(binary: &str, arg: &str) -> (bool, Option<String>) {
 
 #[tauri::command]
 pub async fn app_check_tools() -> ToolDiagnostics {
+    let ytdlp_bin = crate::tools::ytdlp_binary();
+    let ffmpeg_bin = crate::tools::ffmpeg_binary();
+    let ytdlp_src = if crate::tools::is_managed_binary(&ytdlp_bin) {
+        " (managed)"
+    } else {
+        " (PATH)"
+    };
+    let ffmpeg_src = if crate::tools::is_managed_binary(&ffmpeg_bin) {
+        " (managed)"
+    } else {
+        " (PATH)"
+    };
+
     let (
         (ytdlp_available, ytdlp_ver),
-        (ffmpeg_available, ffmpeg_version),
+        (ffmpeg_available, ffmpeg_ver),
         (deno_available, deno_ver),
         (node_available, node_ver),
+        (qjs_available, qjs_ver),
     ) = tokio::join!(
-        probe_tool("yt-dlp", "--version"),
-        probe_tool("ffmpeg", "-version"),
-        probe_tool("deno", "--version"),
-        probe_tool("node", "--version"),
+        probe_tool(&ytdlp_bin, "--version"),
+        probe_tool(&ffmpeg_bin, "-version"),
+        probe_tool(std::path::Path::new("deno"), "--version"),
+        probe_tool(std::path::Path::new("node"), "--version"),
+        probe_tool(std::path::Path::new("qjs"), "--version"),
     );
+
     let js_note = if deno_available {
         deno_ver
             .map(|v| format!(" · JS: {v}"))
@@ -770,22 +786,47 @@ pub async fn app_check_tools() -> ToolDiagnostics {
         node_ver
             .map(|v| format!(" · JS: node {v}"))
             .unwrap_or_else(|| " · JS: node".to_string())
+    } else if qjs_available {
+        qjs_ver
+            .map(|v| format!(" · JS: quickjs {v}"))
+            .unwrap_or_else(|| " · JS: quickjs".to_string())
     } else {
         " · JS runtime missing (install deno/node)".to_string()
     };
+
     let ytdlp_version = if ytdlp_available {
         Some(format!(
-            "{}{}",
+            "{}{}{}",
             ytdlp_ver.unwrap_or_else(|| "unknown".to_string()),
+            ytdlp_src,
             js_note
         ))
     } else {
         None
     };
+
+    let ffmpeg_version = if ffmpeg_available {
+        Some(format!(
+            "{}{}",
+            ffmpeg_ver.unwrap_or_else(|| "unknown".to_string()),
+            ffmpeg_src
+        ))
+    } else {
+        None
+    };
+
     ToolDiagnostics {
         ytdlp_available,
         ytdlp_version,
         ffmpeg_available,
         ffmpeg_version,
     }
+}
+
+#[tauri::command]
+pub async fn app_update_tools(
+    app: AppHandle,
+    force: Option<bool>,
+) -> AppResult<ToolsUpdateResult> {
+    crate::tools::check_and_update_tools(&app, force.unwrap_or(true)).await
 }

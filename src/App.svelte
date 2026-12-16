@@ -8,7 +8,12 @@
   import Sidebar from "$lib/components/Sidebar.svelte";
   import Titlebar from "$lib/components/Titlebar.svelte";
   import ToastHost from "$lib/components/ToastHost.svelte";
-  import { listenDownloadUpdate, listenLocalLibrary, listenPlayerCommand } from "$lib/ipc";
+  import {
+    listenDownloadUpdate,
+    listenLocalLibrary,
+    listenPlayerCommand,
+    listenToolsUpdated,
+  } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
   import { downloadsStore } from "$lib/stores/downloads.svelte";
   import { libraryStore } from "$lib/stores/library.svelte";
@@ -56,6 +61,7 @@
     let unlistenLocal: (() => void) | undefined;
     let unlistenDownloads: (() => void) | undefined;
     let unlistenCommands: (() => void) | undefined;
+    let unlistenTools: (() => void) | undefined;
 
     void Promise.allSettled([
       appStore.init().then((stop) => {
@@ -92,6 +98,25 @@
           stop();
         } else {
           unlistenCommands = stop;
+        }
+      }),
+      listenToolsUpdated((res) => {
+        if (appStore.route.kind === "settings") return;
+        const updated: string[] = [];
+        if (res.ytdlpUpdated) {
+          updated.push(`yt-dlp v${res.ytdlpVersion ?? "latest"}`);
+        }
+        if (res.ffmpegUpdated) {
+          updated.push(`ffmpeg v${res.ffmpegVersion ?? "latest"}`);
+        }
+        if (updated.length > 0) {
+          appStore.toast(`Updated ${updated.join(" · ")}`, "success");
+        }
+      }).then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          unlistenTools = stop;
         }
       }),
     ])
@@ -217,6 +242,7 @@
       unlistenLocal?.();
       unlistenDownloads?.();
       unlistenCommands?.();
+      unlistenTools?.();
     };
   });
 </script>

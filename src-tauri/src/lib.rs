@@ -8,6 +8,7 @@ mod lyrics;
 mod media_protocol;
 mod models;
 mod presence;
+mod tools;
 mod tray;
 mod window;
 mod ytmusic;
@@ -44,6 +45,7 @@ pub fn run() {
 
             let mut settings = database.get_settings()?;
             ytmusic::auth::init_temp_cookie_dir(&app_data.join("tmp"));
+            tools::init_bin_dir(app_data.join("bin"));
             downloads::cleanup_orphaned_parts(app.handle(), settings.download_dir.as_deref());
             if !settings.onboarded {
                 let threads = std::thread::available_parallelism()
@@ -65,6 +67,7 @@ pub fn run() {
             app.manage(DownloadManager::default());
             app.manage(local::LocalScanLock::default());
             app.manage(PresenceManager::default());
+            app.manage(tools::ToolsUpdateLock::default());
             app.manage(AppLifecycle::default());
 
             tray::setup_tray(app.handle())?;
@@ -103,6 +106,20 @@ pub fn run() {
                     if summary.added > 0 || summary.updated > 0 || summary.removed > 0 {
                         let _ = app_handle.emit("neiro:local-library", summary);
                     }
+                }
+            });
+
+            // Deferred background tool auto-updater (12s) so startup playback stays snappy
+            let update_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+                let auto_enabled = update_app
+                    .try_state::<Database>()
+                    .and_then(|db| db.get_settings().ok())
+                    .map(|s| s.auto_update_tools)
+                    .unwrap_or(true);
+                if auto_enabled {
+                    let _ = tools::check_and_update_tools(&update_app, false).await;
                 }
             });
 
@@ -183,6 +200,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_get_info,
             commands::app_check_tools,
+            commands::app_update_tools,
             commands::settings_get,
             commands::settings_update,
             commands::window_set_mini_mode,

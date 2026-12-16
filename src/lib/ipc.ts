@@ -26,6 +26,7 @@ import {
   type SearchResults,
   type StreamMeta,
   type ToolDiagnostics,
+  type ToolsUpdateResult,
   type Track,
   type WindowRuntimeState,
   type YtmAccountStatus,
@@ -245,6 +246,15 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
         ffmpegAvailable: false,
         ffmpegVersion: null,
       } as T;
+    case "app_update_tools":
+      return {
+        ytdlpUpdated: false,
+        ytdlpVersion: null,
+        ytdlpMessage: "Desktop runtime required",
+        ffmpegUpdated: false,
+        ffmpegVersion: null,
+        ffmpegMessage: "Desktop runtime required",
+      } as T;
     default:
       return undefined as T;
   }
@@ -253,6 +263,7 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
 export const api = {
   getAppInfo: () => call<AppInfo>("app_get_info"),
   checkTools: () => call<ToolDiagnostics>("app_check_tools"),
+  updateTools: (force = true) => call<ToolsUpdateResult>("app_update_tools", { force }),
   getSettings: () => call<AppSettings>("settings_get"),
   updateSettings: (patch: Partial<AppSettings> | Record<string, unknown>) =>
     call<AppSettings>("settings_update", { patch }),
@@ -385,6 +396,15 @@ export async function listenYtmAccount(
 ): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   return listen<YtmAccountStatus>("neiro:ytm-account", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenToolsUpdated(
+  handler: (result: ToolsUpdateResult) => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<ToolsUpdateResult>("neiro:tools-updated", (event) => {
     handler(event.payload);
   });
 }
