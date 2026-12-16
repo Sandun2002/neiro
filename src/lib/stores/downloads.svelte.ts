@@ -36,6 +36,15 @@ class DownloadsStore {
 
   applyUpdate(item: DownloadItem): void {
     const idx = this.items.findIndex((x) => x.id === item.id);
+    const prev = idx >= 0 ? this.items[idx] : undefined;
+    if (prev) {
+      if (item.updatedAt < prev.updatedAt) return;
+      const prevTerminal =
+        prev.state === "completed" || prev.state === "failed" || prev.state === "cancelled";
+      if (prevTerminal && item.state === "downloading" && item.updatedAt <= prev.updatedAt) {
+        return;
+      }
+    }
     if (idx >= 0) {
       const copy = [...this.items];
       copy[idx] = item;
@@ -43,10 +52,12 @@ class DownloadsStore {
     } else {
       this.items = [item, ...this.items];
     }
-    if (item.state === "completed") {
-      appStore.toast(`Saved "${item.track.title}" for offline listening`, "success");
-    } else if (item.state === "failed" && item.error) {
-      appStore.toast(`Download failed: ${item.error}`, "warning");
+    if (prev?.state !== item.state) {
+      if (item.state === "completed") {
+        appStore.toast(`Saved "${item.track.title}" for offline listening`, "success");
+      } else if (item.state === "failed" && item.error) {
+        appStore.toast(`Download failed: ${item.error}`, "warning");
+      }
     }
   }
 
@@ -66,7 +77,12 @@ class DownloadsStore {
     this.startingIds.add(track.id);
     try {
       const started = await api.startDownload(track, format);
-      this.applyUpdate(started);
+      const newerExists = this.items.some(
+        (x) => x.id === started.id && x.updatedAt > started.updatedAt
+      );
+      if (!newerExists) {
+        this.applyUpdate(started);
+      }
       appStore.toast(`Downloading "${track.title}"...`, "info");
     } catch (err) {
       appStore.toast(`Could not start download: ${String(err)}`, "warning");

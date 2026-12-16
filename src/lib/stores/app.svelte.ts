@@ -50,6 +50,7 @@ class AppStore {
 
   private settingsSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSettingsPatch: Record<string, unknown> = {};
+  private settingsSeq = 0;
 
   get canGoBack(): boolean {
     return this.navIndex > 0;
@@ -152,13 +153,54 @@ class AppStore {
 
   async updateSettings(patch: Partial<AppSettings> | Record<string, unknown>): Promise<void> {
     this.applyOptimisticSettings(patch);
+    const nextPending = { ...this.pendingSettingsPatch };
+    for (const key of Object.keys(patch)) {
+      if (
+        key === "effects" &&
+        patch.effects &&
+        typeof patch.effects === "object" &&
+        nextPending.effects &&
+        typeof nextPending.effects === "object"
+      ) {
+        const nextEffects = { ...(nextPending.effects as Record<string, unknown>) };
+        for (const ek of Object.keys(patch.effects as Record<string, unknown>)) {
+          delete nextEffects[ek];
+        }
+        if (Object.keys(nextEffects).length === 0) {
+          delete nextPending.effects;
+        } else {
+          nextPending.effects = nextEffects;
+        }
+      } else {
+        delete nextPending[key];
+      }
+    }
+    this.pendingSettingsPatch = nextPending;
+    if (Object.keys(this.pendingSettingsPatch).length === 0 && this.settingsSaveTimer !== null) {
+      clearTimeout(this.settingsSaveTimer);
+      this.settingsSaveTimer = null;
+    }
+
+    const seq = ++this.settingsSeq;
     try {
       const persisted = await api.updateSettings(patch);
-      if (Object.keys(this.pendingSettingsPatch).length === 0 && this.settingsSaveTimer === null) {
+      if (
+        seq === this.settingsSeq &&
+        Object.keys(this.pendingSettingsPatch).length === 0 &&
+        this.settingsSaveTimer === null
+      ) {
         this.settings = persisted;
         this.syncDocumentTheme();
       }
     } catch (err) {
+      if (seq === this.settingsSeq) {
+        try {
+          this.settings = await api.getSettings();
+          this.syncDocumentTheme();
+        } catch {
+          // keep current view if reload fails
+        }
+      }
       this.toast(`Could not save setting: ${String(err)}`, "warning");
     }
   }
@@ -203,13 +245,26 @@ class AppStore {
     if (Object.keys(this.pendingSettingsPatch).length === 0) return;
     const payload = this.pendingSettingsPatch;
     this.pendingSettingsPatch = {};
+    const seq = ++this.settingsSeq;
     try {
       const persisted = await api.updateSettings(payload);
-      if (Object.keys(this.pendingSettingsPatch).length === 0 && this.settingsSaveTimer === null) {
+      if (
+        seq === this.settingsSeq &&
+        Object.keys(this.pendingSettingsPatch).length === 0 &&
+        this.settingsSaveTimer === null
+      ) {
         this.settings = persisted;
         this.syncDocumentTheme();
       }
     } catch (err) {
+      if (seq === this.settingsSeq) {
+        try {
+          this.settings = await api.getSettings();
+          this.syncDocumentTheme();
+        } catch {
+          // keep current view if reload fails
+        }
+      }
       this.toast(`Could not save setting: ${String(err)}`, "warning");
     }
   }

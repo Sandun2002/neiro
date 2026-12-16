@@ -1,6 +1,7 @@
 import { api } from "$lib/ipc";
 import type { HistoryEntry, LocalFolder, PlaylistDetail, PlaylistSummary, Track } from "$lib/types";
 import { appStore } from "./app.svelte";
+import { viewCache } from "./viewCache.svelte";
 
 class LibraryStore {
   playlists = $state<PlaylistSummary[]>([]);
@@ -13,6 +14,7 @@ class LibraryStore {
   activePlaylist = $state<PlaylistDetail | null>(null);
   loadingPlaylist = $state(false);
   private pendingLikes = new Set<string>();
+  private loadPlaylistSeq = 0;
 
   async refreshOverview(): Promise<void> {
     const [playlists, likedIds, likedTracks, history, localFolders, localTracks] =
@@ -42,14 +44,18 @@ class LibraryStore {
   }
 
   async pickAndAddLocalFolder(): Promise<void> {
-    const picked = await api.pickLocalFolder();
-    if (!picked) return;
-    await this.addLocalFolder(picked);
+    try {
+      const picked = await api.pickLocalFolder();
+      if (!picked) return;
+      await this.addLocalFolder(picked);
+    } catch (err) {
+      appStore.toast(`Could not pick folder: ${String(err)}`, "warning");
+    }
   }
 
-  async addLocalFolder(path: string): Promise<void> {
+  async addLocalFolder(path: string): Promise<boolean> {
     const clean = path.trim();
-    if (!clean) return;
+    if (!clean || this.scanningLocal) return false;
     this.scanningLocal = true;
     try {
       const summary = await api.addLocalFolder(clean);
@@ -58,8 +64,10 @@ class LibraryStore {
         `Scanned folder: +${summary.added} added, ${summary.total} total tracks`,
         "success"
       );
+      return true;
     } catch (err) {
       appStore.toast(`Could not scan folder: ${String(err)}`, "warning");
+      return false;
     } finally {
       this.scanningLocal = false;
     }
@@ -114,6 +122,18 @@ class LibraryStore {
 
     try {
       const saved = await api.toggleLike(track);
+      const reconciled = new Set(this.likedIds);
+      if (saved) {
+        reconciled.add(track.id);
+        if (!this.likedTracks.some((t) => t.id === track.id)) {
+          this.likedTracks = [track, ...this.likedTracks];
+        }
+      } else {
+        reconciled.delete(track.id);
+        this.likedTracks = this.likedTracks.filter((t) => t.id !== track.id);
+      }
+      this.likedIds = reconciled;
+      viewCache.syncYtmLikedTrack(track, saved);
       appStore.toast(saved ? `Liked "${track.title}"` : `Removed "${track.title}" from likes`, "success");
     } catch (err) {
       await this.refreshOverview();
@@ -138,14 +158,22 @@ class LibraryStore {
   }
 
   async loadPlaylist(id: string): Promise<void> {
+    const seq = ++this.loadPlaylistSeq;
     this.loadingPlaylist = true;
     try {
-      this.activePlaylist = await api.getPlaylist(id);
+      const detail = await api.getPlaylist(id);
+      if (seq === this.loadPlaylistSeq) {
+        this.activePlaylist = detail;
+      }
     } catch (err) {
-      this.activePlaylist = null;
-      appStore.toast(`Playlist not found: ${String(err)}`, "warning");
+      if (seq === this.loadPlaylistSeq) {
+        this.activePlaylist = null;
+        appStore.toast(`Playlist not found: ${String(err)}`, "warning");
+      }
     } finally {
-      this.loadingPlaylist = false;
+      if (seq === this.loadPlaylistSeq) {
+        this.loadingPlaylist = false;
+      }
     }
   }
 
@@ -189,9 +217,13 @@ class LibraryStore {
   }
 
   async clearHistory(): Promise<void> {
-    await api.clearHistory();
-    this.history = [];
-    appStore.toast("Listening history cleared", "info");
+    try {
+      await api.clearHistory();
+      this.history = [];
+      appStore.toast("Listening history cleared", "info");
+    } catch (err) {
+      appStore.toast(`Could not clear history: ${String(err)}`, "warning");
+    }
   }
 }
 

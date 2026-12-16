@@ -45,6 +45,7 @@ class PlayerStore {
   private recordedTrackSeq = -1;
   private autoRetryCount = 0;
   private pauseRequestedDuringLoad = false;
+  private loadedTrackId: string | null = null;
   private trackCpn = "";
   private reportedStart = false;
   private reportedWatchtime = false;
@@ -91,15 +92,12 @@ class PlayerStore {
           try {
             if (baseUrl) {
               const retryUrl = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}retry=${Date.now()}`;
-              await this.engine.loadAndPlay(retryUrl);
+              await this.engine.loadAndPlay(retryUrl, resumeAt);
               if (seq !== this.playSeq) return;
-              if (resumeAt > 0) this.engine.seek(resumeAt);
+              this.loadedTrackId = track.id;
               return;
             }
-            await this.playTrack(track);
-            if (seq === this.playSeq && resumeAt > 0) {
-              this.engine.seek(resumeAt);
-            }
+            await this.playTrack(track, undefined, resumeAt);
           } catch {
             if (seq === this.playSeq) {
               appStore.toast(`Playback error: ${message}`, "warning");
@@ -119,8 +117,24 @@ class PlayerStore {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     const ms = navigator.mediaSession;
     try {
-      ms.setActionHandler("play", () => void this.togglePlay());
-      ms.setActionHandler("pause", () => void this.togglePlay());
+      ms.setActionHandler("play", () => {
+        if (this.loadingTrackId && this.loadingTrackId === this.currentTrack?.id) {
+          this.pauseRequestedDuringLoad = false;
+          return;
+        }
+        if (!this.isPlaying) {
+          void this.togglePlay();
+        }
+      });
+      ms.setActionHandler("pause", () => {
+        if (this.loadingTrackId && this.loadingTrackId === this.currentTrack?.id) {
+          this.pauseRequestedDuringLoad = true;
+          return;
+        }
+        if (this.isPlaying) {
+          this.engine.pause();
+        }
+      });
       ms.setActionHandler("previoustrack", () => void this.prev());
       ms.setActionHandler("nexttrack", () => void this.next(false));
       ms.setActionHandler("seekto", (details) => {
@@ -334,15 +348,19 @@ class PlayerStore {
     this.isPlaying = false;
     this.pauseRequestedDuringLoad = false;
     this.loadingTrackId = null;
+    this.loadedTrackId = null;
 
     if (newQueue) {
       this.activeSourceKey = sourceKey ?? null;
       this.originalQueue = [...newQueue];
       if (this.shuffle && newQueue.length > 1) {
-        const rest =
+        const chosenIdx =
           targetIndex !== undefined && newQueue[targetIndex]?.id === track.id
-            ? this.fisherYates(newQueue.filter((_, i) => i !== targetIndex))
-            : this.fisherYates(newQueue.filter((t) => t.id !== track.id));
+            ? targetIndex
+            : newQueue.findIndex((t) => t.id === track.id);
+        const rest = this.fisherYates(
+          chosenIdx >= 0 ? newQueue.filter((_, i) => i !== chosenIdx) : newQueue
+        );
         this.queue = [track, ...rest];
         this.queueIndex = 0;
       } else {
@@ -400,9 +418,27 @@ class PlayerStore {
       const localUrl = isWin
         ? `http://neiro-media.localhost/local/${encoded}`
         : `neiro-media://localhost/local/${encoded}`;
-      await this.engine.loadAndPlay(localUrl, startAtSecs);
-      if (seq === this.playSeq) {
+      this.loadingTrackId = track.id;
+      try {
+        if (this.pauseRequestedDuringLoad) {
+          this.pauseRequestedDuringLoad = false;
+          this.isPlaying = false;
+          this.syncMediaSessionPlayback();
+          this.syncPresence();
+          return;
+        }
+        await this.engine.loadAndPlay(localUrl, startAtSecs);
+        if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+        this.loadedTrackId = track.id;
         this.warmUpcomingTrack();
+      } catch (err) {
+        if (seq === this.playSeq && this.currentTrack?.id === track.id) {
+          appStore.toast(`Playback error: ${String(err)}`, "warning");
+        }
+      } finally {
+        if (seq === this.playSeq && this.loadingTrackId === track.id) {
+          this.loadingTrackId = null;
+        }
       }
       return;
     }
@@ -423,7 +459,8 @@ class PlayerStore {
         return;
       }
       await this.engine.loadAndPlay(meta.streamUrl, startAtSecs);
-      if (seq !== this.playSeq) return;
+      if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+      this.loadedTrackId = track.id;
 
       if ((!newQueue || newQueue.length <= 1) && appStore.settings.autoplayRadio) {
         void this.populateRadio(track.providerId, seq);
@@ -486,12 +523,18 @@ class PlayerStore {
       return;
     }
 
-    if (!this.engine.src || this.engine.hasError || this.engine.readyState === 0) {
+    if (
+      this.loadedTrackId !== track.id ||
+      !this.engine.src ||
+      this.engine.hasError ||
+      this.engine.readyState === 0
+    ) {
       const savedTime = this.currentTime;
       const streamUrl = this.activeStream?.streamUrl;
-      if (streamUrl) {
+      if (streamUrl && !track.isLocal) {
         try {
           await this.engine.loadAndPlay(streamUrl, savedTime);
+          this.loadedTrackId = track.id;
           return;
         } catch {
           // Fall through to full re-resolve
@@ -505,9 +548,10 @@ class PlayerStore {
       await this.engine.play();
     } catch {
       const savedTime = this.currentTime;
-      if (this.activeStream?.streamUrl) {
+      if (this.activeStream?.streamUrl && !track.isLocal) {
         try {
           await this.engine.loadAndPlay(this.activeStream.streamUrl, savedTime);
+          this.loadedTrackId = track.id;
           return;
         } catch {
           // Fall through to full re-resolve
@@ -558,6 +602,11 @@ class PlayerStore {
   async next(fromEnded = false): Promise<void> {
     if (this.queue.length === 0) return;
     if (fromEnded && this.repeat === "one" && this.currentTrack) {
+      this.finalizeCurrentTrackPlay(true);
+      this.playSeq += 1;
+      this.trackCpn = generateCpn();
+      this.reportedStart = false;
+      this.reportedWatchtime = false;
       this.seek(0);
       await this.engine.play().catch(() => {});
       return;
@@ -641,7 +690,12 @@ class PlayerStore {
 
   async seekAndPlay(seconds: number): Promise<void> {
     if (!this.currentTrack) return;
-    if (!this.engine.src || this.engine.hasError || this.engine.readyState === 0) {
+    if (
+      this.loadedTrackId !== this.currentTrack.id ||
+      !this.engine.src ||
+      this.engine.hasError ||
+      this.engine.readyState === 0
+    ) {
       await this.playTrack(this.currentTrack, undefined, seconds, this.queueIndex);
     } else {
       this.seek(seconds);
@@ -684,7 +738,13 @@ class PlayerStore {
         this.originalQueue = [...this.queue];
       }
       if (current) {
-        const rest = this.fisherYates(this.queue.filter((t) => t.id !== current.id));
+        const activeIdx =
+          this.queueIndex >= 0 && this.queueIndex < this.queue.length
+            ? this.queueIndex
+            : this.queue.findIndex((t) => t.id === current.id);
+        const rest = this.fisherYates(
+          activeIdx >= 0 ? this.queue.filter((_, i) => i !== activeIdx) : this.queue
+        );
         this.queue = [current, ...rest];
         this.queueIndex = 0;
       } else {
@@ -774,9 +834,7 @@ class PlayerStore {
       toIndex < 0 ||
       fromIndex >= this.queue.length ||
       toIndex >= this.queue.length ||
-      fromIndex === toIndex ||
-      fromIndex === this.queueIndex ||
-      toIndex === this.queueIndex
+      fromIndex === toIndex
     ) {
       return;
     }
@@ -784,6 +842,13 @@ class PlayerStore {
     const [item] = nextQueue.splice(fromIndex, 1);
     nextQueue.splice(toIndex, 0, item);
     this.queue = nextQueue;
+    if (fromIndex === this.queueIndex) {
+      this.queueIndex = toIndex;
+    } else if (fromIndex < this.queueIndex && toIndex >= this.queueIndex) {
+      this.queueIndex -= 1;
+    } else if (fromIndex > this.queueIndex && toIndex <= this.queueIndex) {
+      this.queueIndex += 1;
+    }
     if (!this.shuffle) {
       this.originalQueue = [...nextQueue];
     }

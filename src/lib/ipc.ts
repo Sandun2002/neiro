@@ -113,23 +113,53 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
         updatedAt: now,
       } as T;
     }
-    case "playlist_get":
-      return (browserPreviewPlaylists.find((p) => p.id === args.id) ?? null) as T;
+    case "playlist_get": {
+      const found = browserPreviewPlaylists.find((p) => p.id === args.id);
+      if (!found) {
+        throw new Error(`Playlist not found: ${String(args.id ?? "")}`);
+      }
+      return found as T;
+    }
     case "playlist_rename": {
       const target = browserPreviewPlaylists.find((p) => p.id === args.id);
-      if (target) {
-        target.name = String(args.name ?? target.name);
+      if (!target) {
+        throw new Error(`Playlist not found: ${String(args.id ?? "")}`);
+      }
+      target.name = String(args.name ?? target.name);
+      target.updatedAt = Date.now();
+      return {
+        id: target.id,
+        name: target.name,
+        trackCount: target.tracks.length,
+        totalDurationMs: target.tracks.reduce((sum, t) => sum + (t.durationMs ?? 0), 0),
+        coverUrls: target.tracks
+          .map((t) => t.coverUrl)
+          .filter((u): u is string => Boolean(u))
+          .slice(0, 4),
+        createdAt: target.createdAt,
+        updatedAt: target.updatedAt,
+      } as T;
+    }
+    case "playlist_add_track": {
+      const target = browserPreviewPlaylists.find((p) => p.id === args.playlistId);
+      if (!target) {
+        throw new Error(`Playlist not found: ${String(args.playlistId ?? "")}`);
+      }
+      target.tracks = [...target.tracks, args.track as Track];
+      target.updatedAt = Date.now();
+      return target as T;
+    }
+    case "playlist_remove_track": {
+      const target = browserPreviewPlaylists.find((p) => p.id === args.playlistId);
+      if (!target) {
+        throw new Error(`Playlist not found: ${String(args.playlistId ?? "")}`);
+      }
+      const pos = Number(args.position ?? -1);
+      if (pos >= 0 && pos < target.tracks.length) {
+        target.tracks = target.tracks.filter((_, idx) => idx !== pos);
         target.updatedAt = Date.now();
       }
-      return {
-        id: target?.id ?? "",
-        name: target?.name ?? "",
-        trackCount: target?.tracks.length ?? 0,
-        totalDurationMs: 0,
-        coverUrls: [],
-        createdAt: target?.createdAt ?? Date.now(),
-        updatedAt: target?.updatedAt ?? Date.now(),
-      } as T;
+      return target as T;
     }
     case "playlist_delete":
       browserPreviewPlaylists = browserPreviewPlaylists.filter((p) => p.id !== args.id);

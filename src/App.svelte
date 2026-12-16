@@ -51,30 +51,52 @@
   }
 
   onMount(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     let unlistenLocal: (() => void) | undefined;
     let unlistenDownloads: (() => void) | undefined;
     let unlistenCommands: (() => void) | undefined;
 
-    void Promise.all([
-      appStore.init(),
+    void Promise.allSettled([
+      appStore.init().then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          unlisten = stop;
+        }
+      }),
       libraryStore.refreshOverview(),
       downloadsStore.refresh(),
       listenLocalLibrary(() => {
         void libraryStore.refreshLocal();
+      }).then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          unlistenLocal = stop;
+        }
       }),
       listenDownloadUpdate((item) => {
         downloadsStore.applyUpdate(item);
+      }).then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          unlistenDownloads = stop;
+        }
       }),
       listenPlayerCommand((cmd) => {
         playerStore.handleExternalCommand(cmd);
+      }).then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          unlistenCommands = stop;
+        }
       }),
     ])
-      .then(([stopListener, _overview, _dl, stopLocalListener, stopDlListener, stopCmdListener]) => {
-        unlisten = stopListener;
-        unlistenLocal = stopLocalListener;
-        unlistenDownloads = stopDlListener;
-        unlistenCommands = stopCmdListener;
+      .then(() => {
+        if (disposed) return;
         playerStore.syncWithSettings();
         void playerStore.restoreQueue();
       })
@@ -188,6 +210,7 @@
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
+      disposed = true;
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("beforeunload", onBeforeUnload);
       unlisten?.();
