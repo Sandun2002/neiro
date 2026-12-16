@@ -419,6 +419,11 @@ pub async fn ytm_import_cookies(
     if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
         buffer_cache.clear().await;
     }
+    if status.is_premium {
+        if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
+            disk_cache.purge_non_premium_best().await;
+        }
+    }
     let _ = app.emit("neiro:ytm-account", &status);
     Ok(status)
 }
@@ -429,7 +434,20 @@ pub async fn ytm_refresh_account(
     db: State<'_, Database>,
     ytm: State<'_, YtMusicService>,
 ) -> AppResult<YtmAccountStatus> {
+    let was_premium = db
+        .get_ytm_account_status()
+        .map(|a| a.is_premium)
+        .unwrap_or(false);
     let status = ytm.refresh_account(&db).await?;
+    if status.is_premium && !was_premium {
+        ytm.stream_cache.clear().await;
+        if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
+            buffer_cache.clear().await;
+        }
+        if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
+            disk_cache.purge_non_premium_best().await;
+        }
+    }
     let _ = app.emit("neiro:ytm-account", &status);
     Ok(status)
 }
@@ -713,10 +731,37 @@ async fn probe_tool(binary: &str, arg: &str) -> (bool, Option<String>) {
 
 #[tauri::command]
 pub async fn app_check_tools() -> ToolDiagnostics {
-    let ((ytdlp_available, ytdlp_version), (ffmpeg_available, ffmpeg_version)) = tokio::join!(
+    let (
+        (ytdlp_available, ytdlp_ver),
+        (ffmpeg_available, ffmpeg_version),
+        (deno_available, deno_ver),
+        (node_available, node_ver),
+    ) = tokio::join!(
         probe_tool("yt-dlp", "--version"),
         probe_tool("ffmpeg", "-version"),
+        probe_tool("deno", "--version"),
+        probe_tool("node", "--version"),
     );
+    let js_note = if deno_available {
+        deno_ver
+            .map(|v| format!(" · JS: {v}"))
+            .unwrap_or_else(|| " · JS: deno".to_string())
+    } else if node_available {
+        node_ver
+            .map(|v| format!(" · JS: node {v}"))
+            .unwrap_or_else(|| " · JS: node".to_string())
+    } else {
+        " · JS runtime missing (install deno/node)".to_string()
+    };
+    let ytdlp_version = if ytdlp_available {
+        Some(format!(
+            "{}{}",
+            ytdlp_ver.unwrap_or_else(|| "unknown".to_string()),
+            js_note
+        ))
+    } else {
+        None
+    };
     ToolDiagnostics {
         ytdlp_available,
         ytdlp_version,

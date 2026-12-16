@@ -84,8 +84,13 @@ impl DiskAudioCache {
             }
             let raw = fs::read_to_string(&meta_path).ok()?;
             let mut meta: CachedTrackMeta = serde_json::from_str(&raw).ok()?;
+            let now = Utc::now().timestamp_millis();
+            let stale_non_premium = expect_premium
+                && !meta.is_premium_stream
+                && now.saturating_sub(meta.last_accessed_ms) > 6 * 3600 * 1000;
             if meta.quality != expected_quality
                 || (expect_premium && !meta.resolved_for_premium && !meta.is_premium_stream)
+                || stale_non_premium
             {
                 return None;
             }
@@ -94,7 +99,6 @@ impl DiskAudioCache {
                 return None;
             }
 
-            let now = Utc::now().timestamp_millis();
             let needs_touch = now - meta.last_accessed_ms > 60_000;
             if needs_touch {
                 meta.last_accessed_ms = now;
@@ -204,6 +208,40 @@ impl DiskAudioCache {
             };
             let _ = fs::remove_file(Self::audio_path_in(&dir, &id));
             let _ = fs::remove_file(Self::meta_path_in(&dir, &id));
+        })
+        .await;
+    }
+
+    pub async fn purge_non_premium_best(&self) {
+        let dir = Arc::clone(&self.dir);
+        let lock = Arc::clone(&self.write_lock);
+        let _ = tokio::task::spawn_blocking(move || {
+            let Ok(_guard) = lock.lock() else {
+                return;
+            };
+            let Ok(entries) = fs::read_dir(&*dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(meta) = serde_json::from_str::<CachedTrackMeta>(&raw) else {
+                    continue;
+                };
+                if meta.quality == "best_premium" && !meta.is_premium_stream {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        let audio_path = dir.join(format!("{stem}.audio"));
+                        if fs::remove_file(&audio_path).is_ok() {
+                            let _ = fs::remove_file(&path);
+                        }
+                    }
+                }
+            }
         })
         .await;
     }
@@ -427,6 +465,15 @@ mod tests {
             .lookup("trackNon256k", "best_premium", true)
             .await
             .is_some());
+
+        // Purging non-premium best_premium entries removes low-bitrate caches on upgrade
+        cache.purge_non_premium_best().await;
+        assert!(cache
+            .lookup("trackNon256k", "best_premium", true)
+            .await
+            .is_none());
+        // Other quality tiers stay untouched
+        assert!(cache.lookup("trackQ", "normal", false).await.is_some());
 
         let _ = fs::remove_dir_all(dir);
     }

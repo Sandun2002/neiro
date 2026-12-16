@@ -113,12 +113,19 @@ pub async fn resolve_stream(
     // Primary Premium / resilient tier via on-demand yt-dlp (exits immediately)
     match resolve_via_ytdlp(video_id, quality, cookies, with_account).await {
         Ok(info) => {
-            let store_key = if info.resolved_with_account {
-                format!("{video_id}:{quality}:true")
+            let in_cooldown =
+                Utc::now().timestamp_millis() < AUTH_YTDLP_COOLDOWN_UNTIL_MS.load(Ordering::Relaxed);
+            if info.resolved_with_account {
+                if quality != "best_premium" || info.is_premium_stream || !in_cooldown {
+                    cache
+                        .put(format!("{video_id}:{quality}:true"), info.clone())
+                        .await;
+                }
             } else {
-                format!("{video_id}:{quality}:false")
-            };
-            cache.put(store_key, info.clone()).await;
+                cache
+                    .put(format!("{video_id}:{quality}:false"), info.clone())
+                    .await;
+            }
             Ok(info)
         }
         Err(ytdlp_err) => {
@@ -285,10 +292,10 @@ async fn resolve_via_ytdlp(
     with_account: bool,
 ) -> AppResult<StreamInfo> {
     let fmt = match quality {
-        "best_premium" => "141[protocol=https]/774[protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
+        "best_premium" => "bestaudio[format_id^=141][protocol=https]/bestaudio[format_id^=774][protocol=https]/bestaudio[abr>=220][protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
         "high" => "251[protocol=https]/140[protocol=https]/bestaudio[abr<=192][protocol=https]/bestaudio[protocol=https]",
         "normal" => "250[protocol=https]/139[protocol=https]/bestaudio[abr<=128][protocol=https]/bestaudio[protocol=https]",
-        _ => "141[protocol=https]/774[protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
+        _ => "bestaudio[format_id^=141][protocol=https]/bestaudio[format_id^=774][protocol=https]/bestaudio[abr>=220][protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
     };
 
     let has_cookies = with_account && is_signed_in_cookies(cookies);
@@ -304,46 +311,72 @@ async fn resolve_via_ytdlp(
 
     if !in_cooldown {
         if let Some(ref ck_path) = cookie_path {
+            let mut best_fallback: Option<StreamInfo> = None;
+            let mut triggered_cooldown = false;
+
+            // Attempt 1: web_music + web_safari with missing_pot so yt-dlp exposes 141/774 Premium streams.
             match run_ytdlp(
                 video_id,
                 fmt,
                 Some(ck_path),
-                None,
+                Some("youtube:player_client=web_music,web_safari;formats=missing_pot"),
                 "https://music.youtube.com/watch?v=",
             )
             .await
             {
                 Ok(info) => {
-                    AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
-                    return Ok(info);
+                    if quality != "best_premium" || info.is_premium_stream {
+                        AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+                        return Ok(info);
+                    }
+                    best_fallback = Some(info);
                 }
                 Err(e) => {
                     let msg = e.to_string().to_ascii_lowercase();
                     if msg.contains("reloaded") || msg.contains("not a bot") {
                         AUTH_YTDLP_COOLDOWN_UNTIL_MS
                             .store(Utc::now().timestamp_millis() + 300_000, Ordering::Relaxed);
-                        return run_ytdlp(
-                            video_id,
-                            fmt,
-                            None,
-                            None,
-                            "https://www.youtube.com/watch?v=",
-                        )
-                        .await;
+                        triggered_cooldown = true;
                     }
                 }
             }
-            if let Ok(info) = run_ytdlp(
-                video_id,
-                fmt,
-                Some(ck_path),
-                Some("youtube:player_client=web_safari,web_music"),
-                "https://www.youtube.com/watch?v=",
-            )
-            .await
-            {
-                AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
-                return Ok(info);
+
+            // Attempt 2: secondary Premium-capable clients (web_music,tv) before accepting a lower bitrate.
+            if !triggered_cooldown {
+                match run_ytdlp(
+                    video_id,
+                    fmt,
+                    Some(ck_path),
+                    Some("youtube:player_client=web_music,tv;formats=missing_pot"),
+                    "https://music.youtube.com/watch?v=",
+                )
+                .await
+                {
+                    Ok(info) => {
+                        if info.is_premium_stream {
+                            AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+                            return Ok(info);
+                        }
+                        if best_fallback.is_none() {
+                            best_fallback = Some(info);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = e.to_string().to_ascii_lowercase();
+                        if msg.contains("reloaded") || msg.contains("not a bot") {
+                            AUTH_YTDLP_COOLDOWN_UNTIL_MS
+                                .store(Utc::now().timestamp_millis() + 300_000, Ordering::Relaxed);
+                            triggered_cooldown = true;
+                        }
+                    }
+                }
+            }
+
+            if !triggered_cooldown {
+                if let Some(fb) = best_fallback {
+                    AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+                    return Ok(fb);
+                }
             }
         }
     }
@@ -471,8 +504,7 @@ async fn run_ytdlp(
     }
     .to_string();
 
-    let is_premium_stream = matches!(format_id.as_deref(), Some("141") | Some("774"))
-        || bitrate_kbps.unwrap_or(0) >= 220;
+    let is_premium_stream = is_premium_format(format_id.as_deref(), bitrate_kbps);
 
     let mut headers = HashMap::new();
     if let Some(map) = info["http_headers"].as_object() {
@@ -500,6 +532,12 @@ async fn run_ytdlp(
         issued_at_ms: now,
         headers,
     })
+}
+
+fn is_premium_format(format_id: Option<&str>, bitrate_kbps: Option<u32>) -> bool {
+    format_id.is_some_and(|id| {
+        id == "141" || id.starts_with("141-") || id == "774" || id.starts_with("774-")
+    }) || bitrate_kbps.unwrap_or(0) >= 220
 }
 
 fn is_direct_playable_stream(protocol: &str, url: &str) -> bool {
@@ -545,5 +583,15 @@ mod tests {
             "http_dash_segments",
             "https://rr1---sn.googlevideo.com/videoplayback"
         ));
+    }
+
+    #[test]
+    fn recognizes_base_and_suffixed_premium_formats() {
+        assert!(is_premium_format(Some("141"), Some(256)));
+        assert!(is_premium_format(Some("141-drc"), Some(210)));
+        assert!(is_premium_format(Some("774-1"), None));
+        assert!(is_premium_format(Some("251"), Some(220)));
+        assert!(!is_premium_format(Some("251"), Some(138)));
+        assert!(!is_premium_format(Some("140"), Some(128)));
     }
 }

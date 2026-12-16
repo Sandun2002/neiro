@@ -184,6 +184,58 @@ fn domain_priority(domain: &str) -> Option<u8> {
     }
 }
 
+pub fn filter_youtube_cookies(cookies: &[YtmCookie]) -> Vec<YtmCookie> {
+    let now = Utc::now().timestamp();
+    let mut out: Vec<YtmCookie> = Vec::new();
+    let mut index_by_name_domain: HashMap<(String, String), usize> = HashMap::new();
+
+    for cookie in cookies {
+        let name = cookie.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if domain_priority(&cookie.domain).is_none() {
+            continue;
+        }
+        if let Some(exp) = cookie.expires {
+            if exp > 0 && exp < now {
+                continue;
+            }
+        }
+
+        let domain = cookie.domain.trim().to_string();
+        let normalized = YtmCookie {
+            name: name.to_string(),
+            value: cookie.value.clone(),
+            domain: domain.clone(),
+            path: if cookie.path.trim().is_empty() {
+                "/".to_string()
+            } else {
+                cookie.path.trim().to_string()
+            },
+            secure: cookie.secure,
+            expires: cookie.expires,
+        };
+
+        let key = (name.to_string(), domain.to_ascii_lowercase());
+        if let Some(&idx) = index_by_name_domain.get(&key) {
+            let is_older = matches!(
+                (normalized.expires, out[idx].expires),
+                (Some(new_exp), Some(cur_exp)) if new_exp < cur_exp
+            );
+            if !is_older {
+                out[idx] = normalized;
+            }
+        } else {
+            let idx = out.len();
+            out.push(normalized);
+            index_by_name_domain.insert(key, idx);
+        }
+    }
+
+    out
+}
+
 pub fn normalize_youtube_cookies(cookies: &[YtmCookie]) -> Vec<YtmCookie> {
     let now = Utc::now().timestamp();
     let mut out: Vec<YtmCookie> = Vec::new();
@@ -336,7 +388,7 @@ pub fn parse_cookies_input(raw: &str) -> Vec<YtmCookie> {
                 });
             }
         }
-        return normalize_youtube_cookies(&out);
+        return filter_youtube_cookies(&out);
     }
 
     // Raw Cookie header format: "NAME=VALUE; NAME2=VALUE2"
@@ -364,12 +416,13 @@ pub fn parse_cookies_input(raw: &str) -> Vec<YtmCookie> {
             });
         }
     }
-    normalize_youtube_cookies(&out)
+    filter_youtube_cookies(&out)
 }
 
 pub fn to_netscape_cookies(cookies: &[YtmCookie]) -> String {
+    let filtered = filter_youtube_cookies(cookies);
     let mut out = String::from("# Netscape HTTP Cookie File\n");
-    for c in cookies {
+    for c in &filtered {
         if c.name.is_empty() {
             continue;
         }
@@ -587,5 +640,23 @@ mod tests {
         let expected_part = auth.strip_prefix("SAPISIDHASH ").expect("prefix");
         let (ts_str, digest) = expected_part.split_once('_').expect("ts_digest");
         assert_eq!(digest, sha1_hex(&format!("{ts_str} music_yt_val {ORIGIN}")));
+    }
+
+    #[test]
+    fn netscape_export_preserves_both_music_and_root_youtube_domains() {
+        let now = Utc::now().timestamp();
+        let netscape = format!(
+            "# Netscape HTTP Cookie File\n\
+             .youtube.com\tTRUE\t/\tTRUE\t{exp}\t__Secure-3PSID\troot_sid\n\
+             music.youtube.com\tFALSE\t/\tTRUE\t{exp}\t__Secure-3PSID\tmusic_sid\n\
+             .google.com\tTRUE\t/\tTRUE\t{exp}\tNID\tignored_google\n",
+            exp = now + 3600
+        );
+        let parsed = parse_cookies_input(&netscape);
+        assert_eq!(parsed.len(), 2);
+        let exported = to_netscape_cookies(&parsed);
+        assert!(exported.contains(".youtube.com\tTRUE\t/\tTRUE"));
+        assert!(exported.contains("music.youtube.com\tFALSE\t/\tTRUE"));
+        assert!(!exported.contains(".google.com"));
     }
 }

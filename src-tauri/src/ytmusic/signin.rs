@@ -132,13 +132,18 @@ fn collect_webview_cookies(win: &tauri::WebviewWindow) -> AppResult<Vec<YtmCooki
     for c in raw {
         let name = c.name().to_string();
         let value = c.value().to_string();
-        if name.is_empty() || out.iter().any(|existing: &YtmCookie| existing.name == name) {
+        let domain = c.domain().unwrap_or(".youtube.com").to_string();
+        if name.is_empty()
+            || out.iter().any(|existing: &YtmCookie| {
+                existing.name == name && existing.domain.eq_ignore_ascii_case(&domain)
+            })
+        {
             continue;
         }
         out.push(YtmCookie {
             name,
             value,
-            domain: c.domain().unwrap_or(".youtube.com").to_string(),
+            domain,
             path: c.path().unwrap_or("/").to_string(),
             secure: c.secure().unwrap_or(true),
             expires: c.expires_datetime().map(|dt| dt.unix_timestamp()),
@@ -167,6 +172,11 @@ pub async fn capture_and_finish_signin(app: &AppHandle) -> AppResult<YtmAccountS
     let status = ytm.verify_and_save_cookies(&db, cookies).await?;
     if let Some(buf) = app.try_state::<crate::media_protocol::AudioBufferCache>() {
         buf.clear().await;
+    }
+    if status.is_premium {
+        if let Some(disk_cache) = app.try_state::<crate::audio_cache::DiskAudioCache>() {
+            disk_cache.purge_non_premium_best().await;
+        }
     }
 
     let _ = app.emit("neiro:ytm-account", &status);
