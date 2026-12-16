@@ -7,6 +7,7 @@
   import type { Track } from "$lib/types";
   import { formatDurationMs } from "$lib/utils/format";
   import CoverImage from "./CoverImage.svelte";
+  import EqualizerBars from "./EqualizerBars.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -81,9 +82,9 @@
 </script>
 
 <div
-  class="group relative flex items-center gap-3 px-3 py-2 rounded-xl transition {menuOpen ? 'z-30' : ''} {isCurrent
-    ? 'bg-white/[0.08] border border-[var(--accent)]/30'
-    : 'hover:bg-white/[0.05] border border-transparent'}"
+  class="group relative flex items-center gap-3 px-3 py-2 rounded-xl border border-transparent transition duration-150 ease-[var(--ease-out-expo)] active:scale-[0.995] {menuOpen ? 'z-30' : ''} {isCurrent
+    ? 'bg-white/[0.06]'
+    : 'hover:bg-white/[0.04]'}"
   style={menuOpen ? "content-visibility: visible;" : "content-visibility: auto; contain-intrinsic-size: 58px;"}
 >
   <!-- Index / Play Trigger -->
@@ -96,12 +97,13 @@
     {#if isLoading}
       <span class="size-3.5 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin"></span>
     {:else if isCurrent && playerStore.isPlaying}
-      <Icon name="pause" size={13} class="text-[var(--accent)]" />
+      <EqualizerBars playing={true} class="group-hover:hidden" />
+      <Icon name="pause" size={13} class="hidden group-hover:block text-[var(--fg-0)]" />
     {:else}
       <span class="group-hover:hidden {isCurrent ? 'text-[var(--accent)] font-semibold' : ''}">
         {index + 1}
       </span>
-      <Icon name="play" size={13} class="hidden group-hover:block text-[var(--accent)]" />
+      <Icon name="play" size={13} class="hidden group-hover:block text-[var(--fg-0)]" />
     {/if}
   </button>
 

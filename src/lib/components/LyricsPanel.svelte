@@ -237,6 +237,9 @@
       class="relative flex-1 min-h-0 overflow-y-auto scroll-quiet py-6 {mode === 'immersive'
         ? 'space-y-4 pr-4'
         : 'space-y-3 pr-1'}"
+      style={mode === "immersive"
+        ? "mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 86%, transparent 100%); -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 86%, transparent 100%);"
+        : undefined}
     >
       {#if loading}
         <div class="space-y-3 py-4">
@@ -251,7 +254,7 @@
         <div class="text-xs text-rose-300 py-4">{error}</div>
       {:else if lyrics?.kind === "instrumental"}
         <div class="py-12 text-center">
-          <Icon name="music" size={26} class="mx-auto text-[var(--accent)] mb-2 opacity-80" />
+          <Icon name="music" size={26} class="mx-auto text-[var(--fg-1)] mb-2 opacity-80" />
           <div class="text-sm font-medium text-[var(--fg-0)]">Instrumental track</div>
           <div class="text-xs text-[var(--fg-2)] mt-1">Sit back and enjoy the mix.</div>
         </div>
@@ -263,13 +266,17 @@
             bind:this={lineEls[idx]}
             type="button"
             onclick={() => seekToLine(line.timeMs)}
-            class="block w-full text-left rounded-xl px-2 py-1 transition-all duration-200 {mode === 'immersive'
-              ? 'text-2xl sm:text-3xl font-display font-bold leading-snug'
-              : 'text-base font-display font-semibold leading-snug'} {active
-              ? 'text-[var(--fg-0)] scale-[1.01] origin-left drop-shadow-[0_0_16px_var(--glow)]'
-              : passed
-                ? 'text-[var(--fg-2)] opacity-60 hover:opacity-95 hover:text-[var(--fg-1)]'
-                : 'text-[var(--fg-1)] opacity-45 hover:opacity-90'}"
+            class="block w-full text-left rounded-xl px-2 py-1 transition-all duration-300 ease-[var(--ease-out-expo)] {mode === 'immersive'
+              ? active
+                ? 'text-2xl sm:text-[28px] font-semibold tracking-tight leading-snug text-white'
+                : passed
+                  ? 'text-xl sm:text-2xl font-display font-medium leading-snug text-white/35 hover:text-white/70'
+                  : 'text-xl sm:text-2xl font-display font-medium leading-snug text-white/50 hover:text-white/80'
+              : active
+                ? 'text-base font-display font-semibold leading-snug text-white'
+                : passed
+                  ? 'text-base font-display font-medium leading-snug text-[var(--fg-2)] opacity-60 hover:opacity-95 hover:text-[var(--fg-1)]'
+                  : 'text-base font-display font-medium leading-snug text-[var(--fg-1)] opacity-50 hover:opacity-90'}"
           >
             {line.text || "•••"}
           </button>

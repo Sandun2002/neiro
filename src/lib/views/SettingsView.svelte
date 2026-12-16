@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CoverImage from "$lib/components/CoverImage.svelte";
   import Icon from "$lib/components/Icon.svelte";
   import { api, listenToolsUpdated } from "$lib/ipc";
   import { appStore } from "$lib/stores/app.svelte";
@@ -11,10 +12,20 @@
     YtmAudioQuality,
   } from "$lib/types";
 
+  type SettingsTab = "appearance" | "ytm" | "audio" | "system";
+
+  const SETTINGS_TABS: { id: SettingsTab; label: string }[] = [
+    { id: "appearance", label: "Appearance" },
+    { id: "ytm", label: "YouTube Music" },
+    { id: "audio", label: "Audio & Cache" },
+    { id: "system", label: "System & Tools" },
+  ];
+
   const s = $derived(appStore.settings);
   const info = $derived(appStore.appInfo);
   const ytm = $derived(appStore.ytmAccount);
 
+  let activeTab = $state<SettingsTab>("appearance");
   let showCookieImport = $state(false);
   let cookieInput = $state("");
   let authBusy = $state(false);
@@ -65,10 +76,10 @@
 
   $effect(() => {
     if (appStore.route.kind !== "settings" || !appStore.route.section) return;
-    const sectionId = `settings-${appStore.route.section}`;
-    queueMicrotask(() => {
-      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
+    const sec = appStore.route.section;
+    if (sec === "appearance" || sec === "ytm" || sec === "audio" || sec === "system") {
+      activeTab = sec;
+    }
   });
 
   function formatMb(bytes: number): string {
@@ -204,631 +215,653 @@
   }
 </script>
 
-<div class="max-w-4xl mx-auto space-y-8 pb-12">
-  <div>
+{#snippet switchPill(checked: boolean)}
+  <span
+    class="w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 flex items-center {checked
+      ? 'bg-[var(--accent)] justify-end'
+      : 'bg-white/15 justify-start'}"
+  >
+    <span
+      class="size-4 rounded-full shadow-sm {checked
+        ? 'bg-[var(--on-accent)]'
+        : 'bg-[var(--fg-0)]'}"
+    ></span>
+  </span>
+{/snippet}
+
+<div class="max-w-4xl mx-auto pb-12 space-y-6">
+  <div class="border-b border-[var(--border-subtle)] pb-4">
     <h1 class="font-display text-2xl font-bold text-[var(--fg-0)]">Settings</h1>
     <p class="text-xs text-[var(--fg-2)] mt-1">
-      Customize appearance, audio playback, cache limits, and your YouTube Music account.
+      Appearance, YouTube Music account, audio caching, and runtime tools.
     </p>
   </div>
 
-  <!-- Appearance & Theme -->
-  <section id="settings-appearance" class="glass-surface rounded-2xl p-5 space-y-5">
-    <div>
-      <h2 class="font-display text-base font-semibold text-[var(--fg-0)]">Appearance & Window</h2>
-      <p class="text-xs text-[var(--fg-2)]">Theme archetypes, Windows 11 Mica translucency, and motion scaling.</p>
-    </div>
-
-    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-      {#each THEME_ARCHETYPES as theme (theme.id)}
-        {@const active = s.themeArchetype === theme.id && s.accentHue === null}
+  <div class="flex flex-col md:flex-row gap-8 items-start">
+    <!-- Left Navigation Rail -->
+    <nav
+      aria-label="Settings sections"
+      class="w-full md:w-48 shrink-0 md:sticky md:top-4 flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0"
+    >
+      {#each SETTINGS_TABS as tab (tab.id)}
+        {@const active = activeTab === tab.id}
         <button
           type="button"
-          onclick={() => void appStore.updateSettings({ themeArchetype: theme.id, accentHue: null })}
-          class="p-3 rounded-xl border text-left transition flex items-center gap-3 {active
-            ? 'border-[var(--accent)] bg-white/[0.07]'
-            : 'border-[var(--border-subtle)] bg-black/20 hover:bg-white/[0.04]'}"
+          onclick={() => (activeTab = tab.id)}
+          class="relative shrink-0 text-left px-3 h-9 rounded-lg text-[13px] transition active:scale-[0.985] {active
+            ? 'bg-white/[0.06] text-[var(--fg-0)] font-medium'
+            : 'text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:bg-white/[0.035]'}"
         >
-          <span
-            class="size-7 rounded-lg shrink-0 border border-white/15"
-            style={`background: linear-gradient(135deg, ${theme.accent}, ${theme.accent2});`}
-          ></span>
-          <div class="min-w-0">
-            <div class="text-xs font-semibold text-[var(--fg-0)]">{theme.name}</div>
-            <div class="text-[11px] text-[var(--fg-2)] truncate">{theme.tagline}</div>
-          </div>
+          {#if active}
+            <span class="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--accent)]"></span>
+          {/if}
+          <span>{tab.label}</span>
         </button>
       {/each}
-    </div>
+    </nav>
 
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-[var(--fg-1)]">Custom Accent Hue</span>
-          <div class="flex items-center gap-2">
-            <span class="font-mono-num text-[var(--fg-0)]">
-              {s.accentHue === null ? "Theme default" : `${Math.round(s.accentHue)}°`}
-            </span>
-            {#if s.accentHue !== null}
-              <button
-                type="button"
-                onclick={() => void appStore.updateSettings({ accentHue: null })}
-                class="text-[11px] text-[var(--accent)] hover:underline"
+    <!-- Flat Settings Content -->
+    <div class="flex-1 min-w-0 max-w-2xl w-full">
+      {#if activeTab === "appearance"}
+        <section id="settings-appearance" class="divide-y divide-[var(--border-subtle)]">
+          <div class="pb-5 space-y-3">
+            <div>
+              <h2 class="text-sm font-semibold text-[var(--fg-0)]">Theme Archetype</h2>
+              <p class="text-xs text-[var(--fg-2)] mt-0.5">
+                Warm matte studio palettes paired with dynamic cover tinting.
+              </p>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {#each THEME_ARCHETYPES as theme (theme.id)}
+                {@const active = s.themeArchetype === theme.id && s.accentHue === null}
+                <button
+                  type="button"
+                  onclick={() => void appStore.updateSettings({ themeArchetype: theme.id, accentHue: null })}
+                  class="p-2.5 rounded-xl text-left transition flex items-center gap-2.5 active:scale-[0.98] {active
+                    ? 'bg-white/[0.09] ring-1 ring-white/25'
+                    : 'bg-white/[0.03] hover:bg-white/[0.06]'}"
+                >
+                  <span
+                    class="size-6 rounded-md shrink-0 ring-1 ring-white/15"
+                    style={`background: linear-gradient(135deg, ${theme.accent}, ${theme.accent2});`}
+                  ></span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium text-[var(--fg-0)] truncate">{theme.name}</div>
+                    <div class="text-[11px] text-[var(--fg-2)] truncate">{theme.tagline}</div>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Custom Accent Hue</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                {s.accentHue === null ? "Using theme default" : `${Math.round(s.accentHue)}°`}
+                {#if s.accentHue !== null}
+                  ·
+                  <button
+                    type="button"
+                    onclick={() => void appStore.updateSettings({ accentHue: null })}
+                    class="text-[var(--fg-1)] hover:text-[var(--fg-0)] underline"
+                  >
+                    Reset
+                  </button>
+                {/if}
+              </div>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="359"
+              value={s.accentHue ?? 172}
+              aria-label="Custom Accent Hue"
+              oninput={(e) =>
+                appStore.updateSettingsDebounced({
+                  accentHue: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              class="neiro-range w-full sm:w-48"
+            />
+          </div>
+
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Surface Opacity (Mica)</div>
+              <div class="font-mono-num text-[11px] text-[var(--fg-2)] mt-0.5">
+                {Math.round(s.surfaceOpacity * 100)}%
+              </div>
+            </div>
+            <input
+              type="range"
+              min="0.45"
+              max="0.96"
+              step="0.02"
+              value={s.surfaceOpacity}
+              aria-label="Surface Opacity"
+              oninput={(e) =>
+                appStore.updateSettingsDebounced({
+                  surfaceOpacity: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              class="neiro-range w-full sm:w-48"
+            />
+          </div>
+
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">UI Scale</div>
+              <div class="font-mono-num text-[11px] text-[var(--fg-2)] mt-0.5">
+                {Math.round(s.uiScale * 100)}%
+              </div>
+            </div>
+            <input
+              type="range"
+              min="0.85"
+              max="1.2"
+              step="0.05"
+              value={s.uiScale}
+              aria-label="UI Scale"
+              oninput={(e) =>
+                appStore.updateSettingsDebounced({
+                  uiScale: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              class="neiro-range w-full sm:w-48"
+            />
+          </div>
+
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Performance Mode</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Suggested: {info?.suggestedPerformance ?? "balanced"}
+              </div>
+            </div>
+            <div class="flex items-center gap-1 bg-white/[0.04] p-0.5 rounded-lg">
+              {#each ["low", "balanced", "high"] as const as mode}
+                <button
+                  type="button"
+                  onclick={() => void appStore.updateSettings({ performance: mode as PerformanceMode })}
+                  class="px-3 h-7 rounded-md text-xs font-medium capitalize transition {s.performance === mode
+                    ? 'bg-white/[0.12] text-[var(--fg-0)]'
+                    : 'text-[var(--fg-2)] hover:text-[var(--fg-0)]'}"
+                >
+                  {mode}
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.mica}
+            disabled={!info?.micaSupported}
+            onclick={() => void appStore.updateSettings({ mica: !s.mica })}
+            class="w-full py-4 flex items-center justify-between gap-4 disabled:opacity-50 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Windows 11 Mica Backdrop</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                {info?.micaSupported ? "Supported on this Windows build" : "Requires Windows 11 22H2+"}
+              </div>
+            </div>
+            {@render switchPill(s.mica)}
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.reduceMotion}
+            onclick={() => void appStore.updateSettings({ reduceMotion: !s.reduceMotion })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Reduce Motion</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Disable view transitions and equalizer animation
+              </div>
+            </div>
+            {@render switchPill(s.reduceMotion)}
+          </button>
+        </section>
+
+      {:else if activeTab === "ytm"}
+        <section id="settings-ytm" class="divide-y divide-[var(--border-subtle)]">
+          <div class="pb-5 space-y-3">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <h2 class="text-sm font-semibold text-[var(--fg-0)] flex items-center gap-2">
+                  <Icon name="crown" size={15} class="text-[var(--fg-1)]" />
+                  <span>YouTube Music Account</span>
+                </h2>
+                <p class="text-xs text-[var(--fg-2)] mt-0.5">
+                  Personalized feeds, playlists, and 256kbps Premium audio.
+                </p>
+              </div>
+              <span
+                class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.05] text-[var(--fg-1)] shrink-0"
               >
-                Reset
-              </button>
-            {/if}
-          </div>
-        </div>
-        <input
-          type="range"
-          min="0"
-          max="359"
-          value={s.accentHue ?? 172}
-          aria-label="Custom Accent Hue"
-          oninput={(e) =>
-            appStore.updateSettingsDebounced({
-              accentHue: Number((e.currentTarget as HTMLInputElement).value),
-            })}
-          class="neiro-range w-full"
-        />
-      </div>
+                <span
+                  class="size-1.5 rounded-full {ytm.signedIn && ytm.isPremium
+                    ? 'bg-emerald-400'
+                    : ytm.signedIn
+                      ? 'bg-amber-400'
+                      : 'bg-white/30'}"
+                ></span>
+                <span>
+                  {#if ytm.signedIn && ytm.isPremium}
+                    Premium Active
+                  {:else if ytm.signedIn}
+                    Signed In
+                  {:else}
+                    Signed Out
+                  {/if}
+                </span>
+              </span>
+            </div>
 
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-[var(--fg-1)]">Surface Opacity (Mica)</span>
-          <span class="font-mono-num text-[var(--fg-0)]">{Math.round(s.surfaceOpacity * 100)}%</span>
-        </div>
-        <input
-          type="range"
-          min="0.45"
-          max="0.96"
-          step="0.02"
-          value={s.surfaceOpacity}
-          aria-label="Surface Opacity"
-          oninput={(e) =>
-            appStore.updateSettingsDebounced({
-              surfaceOpacity: Number((e.currentTarget as HTMLInputElement).value),
-            })}
-          class="neiro-range w-full"
-        />
-      </div>
-
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-[var(--fg-1)]">UI Scale</span>
-          <span class="font-mono-num text-[var(--fg-0)]">{Math.round(s.uiScale * 100)}%</span>
-        </div>
-        <input
-          type="range"
-          min="0.85"
-          max="1.2"
-          step="0.05"
-          value={s.uiScale}
-          aria-label="UI Scale"
-          oninput={(e) =>
-            appStore.updateSettingsDebounced({
-              uiScale: Number((e.currentTarget as HTMLInputElement).value),
-            })}
-          class="neiro-range w-full"
-        />
-      </div>
-
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-[var(--fg-1)]">Performance Mode</span>
-          <span class="text-[11px] text-[var(--fg-2)]">
-            Suggested: {info?.suggestedPerformance ?? "balanced"}
-          </span>
-        </div>
-        <div class="grid grid-cols-3 gap-1.5">
-          {#each ["low", "balanced", "high"] as const as mode}
-            <button
-              type="button"
-              onclick={() => void appStore.updateSettings({ performance: mode as PerformanceMode })}
-              class="h-8 rounded-xl text-xs font-medium capitalize border transition {s.performance === mode
-                ? 'bg-[var(--glow)] border-[var(--accent)]/50 text-[var(--accent)]'
-                : 'bg-white/[0.03] border-[var(--border-subtle)] text-[var(--fg-1)]'}"
-            >
-              {mode}
-            </button>
-          {/each}
-        </div>
-      </div>
-    </div>
-
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.mica}
-        disabled={!info?.micaSupported}
-        onclick={() => void appStore.updateSettings({ mica: !s.mica })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] disabled:opacity-50 text-left transition"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Windows 11 Mica Backdrop</div>
-          <div class="text-[11px] text-[var(--fg-2)]">
-            {info?.micaSupported ? "Supported on this Windows build" : "Requires Windows 11 22H2+"}
-          </div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.mica
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.reduceMotion}
-        onclick={() => void appStore.updateSettings({ reduceMotion: !s.reduceMotion })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Reduce Motion</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Disable ambient glow & animations</div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.reduceMotion
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-    </div>
-  </section>
-
-  <!-- YouTube Music & Premium -->
-  <section id="settings-ytm" class="glass-surface rounded-2xl p-5 space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="font-display text-base font-semibold text-[var(--fg-0)] flex items-center gap-2">
-          <Icon name="crown" size={16} class="text-[var(--accent)]" />
-          <span>YouTube Music & Premium</span>
-        </h2>
-        <p class="text-xs text-[var(--fg-2)] mt-0.5">
-          Connect your YouTube Music account for personalized feeds, playlists, and high-bitrate playback.
-        </p>
-      </div>
-      <span
-        class="font-mono-num text-[11px] px-2.5 py-1 rounded-full border {ytm.signedIn && ytm.isPremium
-          ? 'bg-[var(--accent)] text-[var(--on-accent)] border-transparent font-semibold'
-          : ytm.signedIn
-            ? 'bg-[var(--glow)] border-[var(--accent)]/40 text-[var(--accent)]'
-            : 'bg-white/[0.06] border-[var(--border-subtle)] text-[var(--fg-1)]'}"
-      >
-        {#if ytm.signedIn && ytm.isPremium}
-          Signed In · Premium
-        {:else if ytm.signedIn}
-          Signed In
-        {:else}
-          Not Connected
-        {/if}
-      </span>
-    </div>
-
-    {#if ytm.signedIn}
-      <div class="flex flex-wrap items-center justify-between gap-4 p-3.5 rounded-xl bg-black/25 border border-[var(--border-subtle)]">
-        <div class="flex items-center gap-3 min-w-0">
-          <div class="size-11 rounded-full overflow-hidden border border-white/15 bg-white/[0.08] grid place-items-center shrink-0">
-            {#if ytm.avatarUrl}
-              <img src={ytm.avatarUrl} alt={ytm.displayName ?? "Account"} class="size-full object-cover" />
+            {#if ytm.signedIn}
+              <div class="flex flex-wrap items-center justify-between gap-4 pt-2">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="size-11 rounded-full overflow-hidden ring-1 ring-white/15 bg-white/[0.06] grid place-items-center shrink-0">
+                    <CoverImage
+                      src={ytm.avatarUrl}
+                      alt={ytm.displayName ?? "Account"}
+                      class="size-full object-cover"
+                      fallbackIcon="crown"
+                      fallbackSize={18}
+                    />
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-sm font-medium text-[var(--fg-0)] truncate">
+                      {ytm.displayName ?? "YouTube Music User"}
+                    </div>
+                    <div class="text-xs text-[var(--fg-2)] truncate">
+                      {ytm.handle ?? ytm.email ?? "Active YouTube Music session"}
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onclick={() => void refreshYtm()}
+                    class="px-3 h-8 rounded-lg text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] transition"
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onclick={() => void disconnectYtm()}
+                    class="px-3 h-8 rounded-lg text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 transition"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              </div>
             {:else}
-              <Icon name="crown" size={18} class="text-[var(--accent)]" />
+              <div class="space-y-3 pt-1">
+                <div class="text-xs text-[var(--fg-1)]">
+                  Sign in via Neiro's isolated browser window, or import a <code class="font-mono-num">cookies.txt</code> if Google blocks embedded login.
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onclick={() => void startSignin()}
+                    class="px-4 h-8 rounded-full text-xs font-semibold bg-[#f4f4f6] text-[#09090b] hover:scale-[1.02] active:scale-[0.98] transition"
+                  >
+                    Sign in with Google
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onclick={() => void checkSignin()}
+                    class="px-3 h-8 rounded-lg text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] transition"
+                  >
+                    Check Window
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (showCookieImport = !showCookieImport)}
+                    class="px-3 h-8 rounded-lg text-xs font-medium bg-white/[0.04] hover:bg-white/[0.09] text-[var(--fg-1)] transition"
+                  >
+                    Import cookies.txt
+                  </button>
+                </div>
+
+                {#if showCookieImport}
+                  <div class="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                    <textarea
+                      bind:value={cookieInput}
+                      rows="4"
+                      placeholder="Paste Netscape cookies.txt contents or Cookie header string from music.youtube.com..."
+                      class="w-full p-2.5 rounded-xl bg-black/30 border border-[var(--border-subtle)] focus:border-white/25 text-xs font-mono-num text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none"
+                    ></textarea>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label class="text-xs text-[var(--fg-1)] hover:underline cursor-pointer">
+                        Choose cookies.txt file...
+                        <input type="file" accept=".txt,text/plain" onchange={onCookieFile} class="hidden" />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={!cookieInput.trim() || authBusy}
+                        onclick={() => void importCookies()}
+                        class="px-3.5 h-8 rounded-full text-xs font-semibold bg-[#f4f4f6] text-[#09090b] disabled:opacity-40 transition"
+                      >
+                        {authBusy ? "Verifying..." : "Verify & Connect"}
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+              </div>
             {/if}
           </div>
-          <div class="min-w-0">
-            <div class="text-sm font-semibold text-[var(--fg-0)] truncate">
-              {ytm.displayName ?? "YouTube Music User"}
-            </div>
-            <div class="text-xs text-[var(--fg-2)] truncate">
-              {ytm.handle ?? ytm.email ?? "Active YouTube Music session"}
-            </div>
-          </div>
-        </div>
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={authBusy}
-            onclick={() => void refreshYtm()}
-            class="px-3 h-8 rounded-xl text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] transition"
-          >
-            Refresh
-          </button>
-          <button
-            type="button"
-            disabled={authBusy}
-            onclick={() => void disconnectYtm()}
-            class="px-3 h-8 rounded-xl text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-400/25 transition"
-          >
-            Sign Out
-          </button>
-        </div>
-      </div>
-    {:else}
-      <div class="p-3.5 rounded-xl bg-black/25 border border-[var(--border-subtle)] space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="text-xs text-[var(--fg-1)]">
-            Sign in via Neiro's isolated browser window, or import a <code class="font-mono-num">cookies.txt</code> if Google blocks embedded login.
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={authBusy}
-              onclick={() => void startSignin()}
-              class="px-3.5 h-8 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
-            >
-              Sign in with Google
-            </button>
-            <button
-              type="button"
-              disabled={authBusy}
-              onclick={() => void checkSignin()}
-              class="px-3 h-8 rounded-xl text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] transition"
-            >
-              Check Window
-            </button>
-            <button
-              type="button"
-              onclick={() => (showCookieImport = !showCookieImport)}
-              class="px-3 h-8 rounded-xl text-xs font-medium bg-white/[0.04] hover:bg-white/[0.09] border border-[var(--border-subtle)] text-[var(--fg-1)] transition"
-            >
-              Import cookies.txt
-            </button>
-          </div>
-        </div>
 
-        {#if showCookieImport}
-          <div class="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
-            <textarea
-              bind:value={cookieInput}
-              rows="4"
-              placeholder="Paste Netscape cookies.txt contents or Cookie header string from music.youtube.com..."
-              class="w-full p-2.5 rounded-xl bg-black/35 border border-[var(--border-subtle)] focus:border-[var(--accent)] text-xs font-mono-num text-[var(--fg-0)] placeholder:text-[var(--fg-2)] outline-none"
-            ></textarea>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <label class="text-xs text-[var(--accent)] hover:underline cursor-pointer">
-                Choose cookies.txt file...
-                <input type="file" accept=".txt,text/plain" onchange={onCookieFile} class="hidden" />
-              </label>
+          <div class="py-4 space-y-2.5">
+            <div class="text-xs font-medium text-[var(--fg-0)]">Preferred Streaming Quality</div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {#each [
+                ["best_premium", "Best · YTM Premium", "256kbps AAC / high-bitrate Opus"],
+                ["high", "High", "160kbps Opus"],
+                ["normal", "Normal", "128kbps AAC / Opus"],
+              ] as const as [id, title, desc]}
+                <button
+                  type="button"
+                  onclick={() =>
+                    void appStore.updateSettings({ ytmAudioQuality: id as YtmAudioQuality })}
+                  class="p-3 rounded-xl text-left transition active:scale-[0.98] {s.ytmAudioQuality === id
+                    ? 'bg-white/[0.09] ring-1 ring-white/25'
+                    : 'bg-white/[0.03] hover:bg-white/[0.06]'}"
+                >
+                  <div class="text-xs font-medium text-[var(--fg-0)]">{title}</div>
+                  <div class="text-[11px] text-[var(--fg-2)] mt-0.5">{desc}</div>
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.ytmStreamWithAccount}
+            onclick={() =>
+              void appStore.updateSettings({ ytmStreamWithAccount: !s.ytmStreamWithAccount })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Stream with account</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Authenticate stream resolution with your YouTube Music cookies
+              </div>
+            </div>
+            {@render switchPill(s.ytmStreamWithAccount)}
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.ytmSyncLikes}
+            onclick={() => void appStore.updateSettings({ ytmSyncLikes: !s.ytmSyncLikes })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Sync Likes</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Mirror likes between Neiro and your YouTube Music library
+              </div>
+            </div>
+            {@render switchPill(s.ytmSyncLikes)}
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.ytmReportPlays}
+            onclick={() => void appStore.updateSettings({ ytmReportPlays: !s.ytmReportPlays })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Report Plays</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Update YouTube Music watch history and recommendations
+              </div>
+            </div>
+            {@render switchPill(s.ytmReportPlays)}
+          </button>
+        </section>
+
+      {:else if activeTab === "audio"}
+        <section id="settings-audio" class="divide-y divide-[var(--border-subtle)]">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.normalizeVolume}
+            onclick={() =>
+              void appStore.updateSettings({ normalizeVolume: !s.normalizeVolume }).then(() => {
+                playerStore.syncWithSettings();
+              })}
+            class="w-full pb-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Loudness Normalization</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Keep playback volume consistent across tracks
+              </div>
+            </div>
+            {@render switchPill(s.normalizeVolume)}
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.prepareUpcoming}
+            onclick={() => void appStore.updateSettings({ prepareUpcoming: !s.prepareUpcoming })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Pre-warm Upcoming Track</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Buffer the next song ahead of transition
+              </div>
+            </div>
+            {@render switchPill(s.prepareUpcoming)}
+          </button>
+
+          <div class="py-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <div class="text-xs font-medium text-[var(--fg-0)]">Audio Stream Cache</div>
+              <div class="font-mono-num text-[11px] text-[var(--fg-2)] mt-0.5">
+                {formatMb(cacheStats.totalBytes)} used · {cacheStats.trackCount} {cacheStats.trackCount === 1 ? "song" : "songs"} cached
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#each [
+                [0, "Off"],
+                [512, "512 MB"],
+                [1024, "1 GB"],
+                [2048, "2 GB"],
+                [4096, "4 GB"],
+              ] as const as [capMb, label]}
+                <button
+                  type="button"
+                  onclick={() =>
+                    void appStore
+                      .updateSettings({ audioCacheMaxMb: capMb })
+                      .then(() => api.getCacheStats())
+                      .then((st) => {
+                        cacheStats = st;
+                      })
+                      .catch(() => {})}
+                  class="h-7 px-2.5 rounded-lg text-[11px] font-medium transition {s.audioCacheMaxMb === capMb
+                    ? 'bg-white/[0.12] text-[var(--fg-0)] ring-1 ring-white/25'
+                    : 'bg-white/[0.04] text-[var(--fg-2)] hover:text-[var(--fg-0)]'}"
+                >
+                  {label}
+                </button>
+              {/each}
               <button
                 type="button"
-                disabled={!cookieInput.trim() || authBusy}
-                onclick={() => void importCookies()}
-                class="px-3.5 h-8 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] disabled:opacity-40 transition"
+                disabled={clearingCache || cacheStats.trackCount === 0}
+                onclick={() => void clearAudioCache()}
+                class="h-7 px-2.5 rounded-lg text-[11px] font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] disabled:opacity-40 transition ml-1"
               >
-                {authBusy ? "Verifying..." : "Verify & Connect"}
+                {clearingCache ? "Clearing..." : "Clear Cache"}
               </button>
             </div>
           </div>
-        {/if}
-      </div>
-    {/if}
 
-    <div class="space-y-2">
-      <div class="text-xs font-medium text-[var(--fg-1)]">Preferred Streaming Quality</div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        {#each [
-          ["best_premium", "Best · YTM Premium", "256kbps AAC / high-bitrate Opus"],
-          ["high", "High", "160kbps Opus"],
-          ["normal", "Normal", "128kbps AAC / Opus"],
-        ] as const as [id, title, desc]}
-          <button
-            type="button"
-            onclick={() =>
-              void appStore.updateSettings({ ytmAudioQuality: id as YtmAudioQuality })}
-            class="p-3 rounded-xl border text-left transition {s.ytmAudioQuality === id
-              ? 'border-[var(--accent)] bg-[var(--glow)]'
-              : 'border-[var(--border-subtle)] bg-black/20 hover:bg-white/[0.04]'}"
-          >
-            <div class="text-xs font-semibold text-[var(--fg-0)]">{title}</div>
-            <div class="text-[11px] text-[var(--fg-2)] mt-0.5">{desc}</div>
-          </button>
-        {/each}
-      </div>
-    </div>
-
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.ytmStreamWithAccount}
-        onclick={() =>
-          void appStore.updateSettings({ ytmStreamWithAccount: !s.ytmStreamWithAccount })}
-        class="flex items-center justify-between gap-2 p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <span class="text-xs text-[var(--fg-0)]">Stream with account</span>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.ytmStreamWithAccount
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.ytmSyncLikes}
-        onclick={() => void appStore.updateSettings({ ytmSyncLikes: !s.ytmSyncLikes })}
-        class="flex items-center justify-between gap-2 p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <span class="text-xs text-[var(--fg-0)]">Sync Likes</span>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.ytmSyncLikes
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.ytmReportPlays}
-        onclick={() => void appStore.updateSettings({ ytmReportPlays: !s.ytmReportPlays })}
-        class="flex items-center justify-between gap-2 p-3 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <span class="text-xs text-[var(--fg-0)]">Report Plays</span>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.ytmReportPlays
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-    </div>
-  </section>
-
-  <!-- Audio & System -->
-  <section id="settings-audio" class="glass-surface rounded-2xl p-5 space-y-4">
-    <h2 class="font-display text-base font-semibold text-[var(--fg-0)]">Audio Pipeline & System</h2>
-
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.normalizeVolume}
-        onclick={() =>
-          void appStore.updateSettings({ normalizeVolume: !s.normalizeVolume }).then(() => {
-            playerStore.syncWithSettings();
-          })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Loudness Normalization</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Keep playback volume consistent across tracks</div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.normalizeVolume
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.prepareUpcoming}
-        onclick={() => void appStore.updateSettings({ prepareUpcoming: !s.prepareUpcoming })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Pre-warm Upcoming Track</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Buffer the next song ahead of transition</div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.prepareUpcoming
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.closeToTray}
-        onclick={() => void appStore.updateSettings({ closeToTray: !s.closeToTray })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Close to System Tray</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Keep audio active when window closes</div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.closeToTray
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.discordRpc}
-        onclick={() =>
-          void appStore.updateSettings({ discordRpc: !s.discordRpc }).then(() => {
-            playerStore.syncWithSettings();
-          })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Discord Rich Presence</div>
-          <div class="text-[11px] text-[var(--fg-2)]">Show currently playing track in Discord</div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.discordRpc
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="switch"
-        aria-checked={s.autoUpdateTools}
-        onclick={() =>
-          void appStore.updateSettings({ autoUpdateTools: !s.autoUpdateTools })}
-        class="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)] hover:bg-white/[0.03] text-left transition sm:col-span-2"
-      >
-        <div>
-          <div class="text-xs font-medium text-[var(--fg-0)]">Auto-update yt-dlp & ffmpeg</div>
-          <div class="text-[11px] text-[var(--fg-2)]">
-            Keep streaming and transcoding tools updated daily in the background
+          <div class="py-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <div class="text-xs font-medium text-[var(--fg-0)]">Offline Download Folder & Format</div>
+              <div class="font-mono-num text-[11px] text-[var(--fg-2)] truncate mt-0.5">
+                {s.downloadDir ?? "Default (Music/Neiro Downloads)"}
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <select
+                value={s.downloadFormat}
+                onchange={(e) =>
+                  void appStore.updateSettings({
+                    downloadFormat: (e.currentTarget as HTMLSelectElement).value,
+                  })}
+                class="h-8 px-2.5 rounded-lg bg-white/[0.05] border border-[var(--border-subtle)] text-xs text-[var(--fg-0)] outline-none"
+              >
+                <option value="original">Original</option>
+                <option value="m4a">M4A (AAC)</option>
+                <option value="mp3">MP3 (320k)</option>
+              </select>
+              <button
+                type="button"
+                onclick={() => void pickDownloadDir()}
+                class="h-8 px-3 rounded-lg text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] text-[var(--fg-0)] transition"
+              >
+                Change
+              </button>
+            </div>
           </div>
-        </div>
-        <span
-          class="w-9 h-5 rounded-full p-0.5 transition shrink-0 flex items-center {s.autoUpdateTools
-            ? 'bg-[var(--accent)] justify-end'
-            : 'bg-white/15 justify-start'}"
-        >
-          <span class="size-4 rounded-full bg-white shadow-sm"></span>
-        </span>
-      </button>
-    </div>
+        </section>
 
-    <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)]">
-      <div class="min-w-0 flex-1">
-        <div class="text-xs font-medium text-[var(--fg-0)]">Audio Stream Cache (Spotify-style LRU)</div>
-        <div class="font-mono-num text-[11px] text-[var(--fg-2)] mt-0.5">
-          {formatMb(cacheStats.totalBytes)} used · {cacheStats.trackCount} {cacheStats.trackCount === 1 ? "song" : "songs"} cached
-        </div>
-      </div>
-      <div class="flex flex-wrap items-center gap-1.5">
-        {#each [
-          [0, "Off"],
-          [512, "512 MB"],
-          [1024, "1 GB"],
-          [2048, "2 GB"],
-          [4096, "4 GB"],
-        ] as const as [capMb, label]}
+      {:else}
+        <section id="settings-system" class="divide-y divide-[var(--border-subtle)]">
           <button
             type="button"
-            onclick={() =>
-              void appStore
-                .updateSettings({ audioCacheMaxMb: capMb })
-                .then(() => api.getCacheStats())
-                .then((st) => {
-                  cacheStats = st;
-                })
-                .catch(() => {})}
-            class="h-7 px-2.5 rounded-lg text-[11px] font-medium border transition {s.audioCacheMaxMb === capMb
-              ? 'border-[var(--accent)] bg-[var(--glow)] text-[var(--fg-0)]'
-              : 'border-[var(--border-subtle)] bg-black/25 text-[var(--fg-2)] hover:text-[var(--fg-0)]'}"
+            role="switch"
+            aria-checked={s.closeToTray}
+            onclick={() => void appStore.updateSettings({ closeToTray: !s.closeToTray })}
+            class="w-full pb-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
           >
-            {label}
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Close to System Tray</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Keep audio active when window closes
+              </div>
+            </div>
+            {@render switchPill(s.closeToTray)}
           </button>
-        {/each}
-        <button
-          type="button"
-          disabled={clearingCache || cacheStats.trackCount === 0}
-          onclick={() => void clearAudioCache()}
-          class="h-7 px-2.5 rounded-lg text-[11px] font-medium bg-white/[0.07] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-[var(--fg-0)] disabled:opacity-40 transition ml-1"
-        >
-          {clearingCache ? "Clearing..." : "Clear Cache"}
-        </button>
-      </div>
-    </div>
 
-    <div class="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-black/20 border border-[var(--border-subtle)]">
-      <div class="min-w-0 flex-1">
-        <div class="text-xs font-medium text-[var(--fg-0)]">Offline Download Folder & Format</div>
-        <div class="font-mono-num text-[11px] text-[var(--fg-2)] truncate mt-0.5">
-          {s.downloadDir ?? "Default (Music/Neiro Downloads)"}
-        </div>
-      </div>
-      <div class="flex items-center gap-2">
-        <select
-          value={s.downloadFormat}
-          onchange={(e) =>
-            void appStore.updateSettings({
-              downloadFormat: (e.currentTarget as HTMLSelectElement).value,
-            })}
-          class="h-8 px-2.5 rounded-xl bg-black/30 border border-[var(--border-subtle)] text-xs text-[var(--fg-0)] outline-none"
-        >
-          <option value="original">Original</option>
-          <option value="m4a">M4A (AAC)</option>
-          <option value="mp3">MP3 (320k)</option>
-        </select>
-        <button
-          type="button"
-          onclick={() => void pickDownloadDir()}
-          class="h-8 px-3 rounded-xl text-xs font-medium bg-white/[0.07] hover:bg-white/[0.12] border border-[var(--border-subtle)] text-[var(--fg-0)] transition"
-        >
-          Change
-        </button>
-      </div>
-    </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.discordRpc}
+            onclick={() =>
+              void appStore.updateSettings({ discordRpc: !s.discordRpc }).then(() => {
+                playerStore.syncWithSettings();
+              })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Discord Rich Presence</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Show currently playing track in Discord
+              </div>
+            </div>
+            {@render switchPill(s.discordRpc)}
+          </button>
 
-    <!-- Diagnostics Card -->
-    <div id="settings-system" class="rounded-xl bg-black/30 border border-[var(--border-subtle)] p-3.5 text-[11px] font-mono-num text-[var(--fg-2)] grid grid-cols-1 sm:grid-cols-2 gap-y-1.5 gap-x-4">
-      <div>App: <span class="text-[var(--fg-1)]">Neiro v{info?.version ?? "0.1.0"}</span></div>
-      <div>CPU Threads: <span class="text-[var(--fg-1)]">{info?.cpuThreads ?? "?"}</span></div>
-      <div>Mica Support: <span class="text-[var(--fg-1)]">{info?.micaSupported ? "Yes (Win 11)" : "No"}</span></div>
-      <div class="truncate" title={info?.dbPath}>SQLite: <span class="text-[var(--fg-1)]">{info?.dbPath ?? "loading"}</span></div>
-      <div class="flex items-center gap-2">
-        <span>yt-dlp:</span>
-        {#if tools === null}
-          <span class="text-[var(--fg-2)]">Checking...</span>
-        {:else if tools.ytdlpAvailable}
-          <span
-            class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 truncate"
-            title={tools.ytdlpVersion ?? "Installed"}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.autoUpdateTools}
+            onclick={() =>
+              void appStore.updateSettings({ autoUpdateTools: !s.autoUpdateTools })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
           >
-            Installed {tools.ytdlpVersion ? `v${tools.ytdlpVersion}` : ""}
-          </span>
-        {:else}
-          <span class="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-300 border border-amber-400/25">
-            Missing on PATH
-          </span>
-        {/if}
-      </div>
-      <div class="flex items-center gap-2">
-        <span>ffmpeg:</span>
-        {#if tools === null}
-          <span class="text-[var(--fg-2)]">Checking...</span>
-        {:else if tools.ffmpegAvailable}
-          <span
-            class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 truncate"
-            title={tools.ffmpegVersion ?? "Installed"}
-          >
-            Installed {tools.ffmpegVersion ? `v${tools.ffmpegVersion.replace(/^ffmpeg version\s+/i, "").split(" ")[0]}` : ""}
-          </span>
-        {:else}
-          <span class="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-300 border border-amber-400/25">
-            Missing on PATH
-          </span>
-        {/if}
-      </div>
-      <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-[var(--border-subtle)]">
-        <span class="text-[11px] font-sans text-[var(--fg-2)]">
-          Downloads verified binaries to Neiro app data (no admin rights needed)
-        </span>
-        <button
-          type="button"
-          disabled={updatingTools}
-          onclick={() => void updateToolsNow()}
-          class="h-7 px-3 rounded-lg text-[11px] font-sans font-medium bg-white/[0.08] hover:bg-white/[0.14] border border-[var(--border-subtle)] text-[var(--fg-0)] disabled:opacity-45 transition"
-        >
-          {updatingTools ? "Updating..." : "Update Tools"}
-        </button>
-      </div>
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Auto-update yt-dlp & ffmpeg</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Keep streaming and transcoding tools updated daily in the background
+              </div>
+            </div>
+            {@render switchPill(s.autoUpdateTools)}
+          </button>
+
+          <div class="pt-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-xs font-medium text-[var(--fg-0)]">Diagnostics & Runtime Tools</div>
+                <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                  Downloads verified binaries to Neiro app data without admin rights.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={updatingTools}
+                onclick={() => void updateToolsNow()}
+                class="h-8 px-3.5 rounded-full text-xs font-semibold bg-[#f4f4f6] text-[#09090b] hover:scale-[1.02] active:scale-[0.98] disabled:opacity-45 transition"
+              >
+                {updatingTools ? "Updating..." : "Update Tools"}
+              </button>
+            </div>
+
+            <div class="pt-2 text-[11px] font-mono-num text-[var(--fg-2)] grid grid-cols-1 sm:grid-cols-2 gap-y-2 gap-x-4">
+              <div>App: <span class="text-[var(--fg-1)]">Neiro v{info?.version ?? "0.6.0"}</span></div>
+              <div>CPU Threads: <span class="text-[var(--fg-1)]">{info?.cpuThreads ?? "?"}</span></div>
+              <div>Mica Support: <span class="text-[var(--fg-1)]">{info?.micaSupported ? "Yes (Win 11)" : "No"}</span></div>
+              <div class="truncate" title={info?.dbPath}>SQLite: <span class="text-[var(--fg-1)]">{info?.dbPath ?? "loading"}</span></div>
+              <div class="flex items-center gap-2">
+                <span>yt-dlp:</span>
+                {#if tools === null}
+                  <span class="text-[var(--fg-2)]">Checking...</span>
+                {:else if tools.ytdlpAvailable}
+                  <span
+                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] bg-white/[0.06] text-[var(--fg-1)] truncate"
+                    title={tools.ytdlpVersion ?? "Installed"}
+                  >
+                    <span class="size-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                    <span class="truncate">v{tools.ytdlpVersion ?? "installed"}</span>
+                  </span>
+                {:else}
+                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] bg-white/[0.06] text-amber-300">
+                    <span class="size-1.5 rounded-full bg-amber-400 shrink-0"></span>
+                    <span>Missing on PATH</span>
+                  </span>
+                {/if}
+              </div>
+              <div class="flex items-center gap-2">
+                <span>ffmpeg:</span>
+                {#if tools === null}
+                  <span class="text-[var(--fg-2)]">Checking...</span>
+                {:else if tools.ffmpegAvailable}
+                  <span
+                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] bg-white/[0.06] text-[var(--fg-1)] truncate"
+                    title={tools.ffmpegVersion ?? "Installed"}
+                  >
+                    <span class="size-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                    <span class="truncate">v{tools.ffmpegVersion ? tools.ffmpegVersion.replace(/^ffmpeg version\s+/i, "").split(" ")[0] : "installed"}</span>
+                  </span>
+                {:else}
+                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] bg-white/[0.06] text-amber-300">
+                    <span class="size-1.5 rounded-full bg-amber-400 shrink-0"></span>
+                    <span>Missing on PATH</span>
+                  </span>
+                {/if}
+              </div>
+            </div>
+          </div>
+        </section>
+      {/if}
     </div>
-  </section>
+  </div>
 </div>

@@ -166,7 +166,7 @@ impl Default for AppSettings {
             muted: false,
             normalize_volume: true,
             autoplay_radio: true,
-            theme_archetype: "nocturne".to_string(),
+            theme_archetype: "studio".to_string(),
             accent_hue: None,
             surface_opacity: 0.78,
             mica: true,

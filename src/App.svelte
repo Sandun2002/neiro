@@ -19,6 +19,7 @@
   import { libraryStore } from "$lib/stores/library.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import { viewCache } from "$lib/stores/viewCache.svelte";
+  import { extractTrackTint } from "$lib/theme/artworkColor";
   import AlbumView from "$lib/views/AlbumView.svelte";
   import ArtistView from "$lib/views/ArtistView.svelte";
   import DownloadsView from "$lib/views/DownloadsView.svelte";
@@ -31,6 +32,21 @@
   import SettingsView from "$lib/views/SettingsView.svelte";
 
   let mainEl = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    const url = playerStore.currentTrack?.coverUrl;
+    let cancelled = false;
+    void extractTrackTint(url).then((tint) => {
+      if (cancelled) return;
+      document.documentElement.style.setProperty(
+        "--track-tint",
+        tint ?? "rgba(255, 255, 255, 0.06)"
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   $effect(() => {
     const r = appStore.route;
@@ -251,11 +267,8 @@
   <MiniPlayer />
 {:else}
   <div class="neiro-shell h-full w-full flex flex-col relative overflow-hidden">
-    <!-- Subtle top ambient wash -->
-    <div
-      class="pointer-events-none fixed inset-x-0 top-0 h-72 opacity-25 blur-3xl transition-opacity duration-500"
-      style="background: radial-gradient(ellipse at 30% 0%, var(--accent), transparent 60%), radial-gradient(ellipse at 78% 10%, var(--accent-2), transparent 55%);"
-    ></div>
+    <!-- Subtle dynamic album-art atmospheric wash -->
+    <div class="pointer-events-none fixed inset-0 atmosphere-wash z-0" aria-hidden="true"></div>
 
     <Titlebar />
 
@@ -269,27 +282,31 @@
         }}
         class="flex-1 min-w-0 overflow-y-auto scroll-quiet px-6 sm:px-8 pt-6"
       >
-        {#if appStore.route.kind === "home"}
-          <HomeView />
-        {:else if appStore.route.kind === "search"}
-          <SearchView />
-        {:else if appStore.route.kind === "library"}
-          <LibraryView />
-        {:else if appStore.route.kind === "downloads"}
-          <DownloadsView />
-        {:else if appStore.route.kind === "playlist"}
-          <PlaylistView playlistId={appStore.route.id} />
-        {:else if appStore.route.kind === "album"}
-          <AlbumView browseId={appStore.route.id} />
-        {:else if appStore.route.kind === "artist"}
-          <ArtistView browseId={appStore.route.id} />
-        {:else if appStore.route.kind === "remotePlaylist"}
-          <RemotePlaylistView browseId={appStore.route.id} />
-        {:else if appStore.route.kind === "lyrics"}
-          <LyricsView />
-        {:else if appStore.route.kind === "settings"}
-          <SettingsView />
-        {/if}
+        {#key JSON.stringify(appStore.route)}
+          <div class="animate-view-enter h-full">
+            {#if appStore.route.kind === "home"}
+              <HomeView />
+            {:else if appStore.route.kind === "search"}
+              <SearchView />
+            {:else if appStore.route.kind === "library"}
+              <LibraryView />
+            {:else if appStore.route.kind === "downloads"}
+              <DownloadsView />
+            {:else if appStore.route.kind === "playlist"}
+              <PlaylistView playlistId={appStore.route.id} />
+            {:else if appStore.route.kind === "album"}
+              <AlbumView browseId={appStore.route.id} />
+            {:else if appStore.route.kind === "artist"}
+              <ArtistView browseId={appStore.route.id} />
+            {:else if appStore.route.kind === "remotePlaylist"}
+              <RemotePlaylistView browseId={appStore.route.id} />
+            {:else if appStore.route.kind === "lyrics"}
+              <LyricsView />
+            {:else if appStore.route.kind === "settings"}
+              <SettingsView />
+            {/if}
+          </div>
+        {/key}
       </main>
 
       <RightDrawer />

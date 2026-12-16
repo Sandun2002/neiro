@@ -15,13 +15,53 @@ export interface ThemeArchetype {
   accent2: string;
   onAccent: string;
   glow: string;
+  borderSubtle: string;
+  borderStrong: string;
 }
+
+export const DEFAULT_ARCHETYPE = "studio";
 
 export const THEME_ARCHETYPES: ThemeArchetype[] = [
   {
+    id: "studio",
+    name: "Studio",
+    tagline: "Warm matte charcoal & off-white",
+    bg0: "#0b0b0d",
+    bg1: "#121215",
+    bg2: "#19191d",
+    bg3: "#222228",
+    fg0: "#f4f4f6",
+    fg1: "#b4b4be",
+    fg2: "#737380",
+    accent: "#f4f4f6",
+    accent2: "#a1a1aa",
+    onAccent: "#09090b",
+    glow: "rgba(255, 255, 255, 0.08)",
+    borderSubtle: "rgba(255, 255, 255, 0.06)",
+    borderStrong: "rgba(255, 255, 255, 0.13)",
+  },
+  {
+    id: "obsidian",
+    name: "Obsidian",
+    tagline: "Monochrome mastering suite",
+    bg0: "#09090b",
+    bg1: "#111114",
+    bg2: "#18181d",
+    bg3: "#24242c",
+    fg0: "#fafafa",
+    fg1: "#a1a1aa",
+    fg2: "#71717a",
+    accent: "#e4e4e7",
+    accent2: "#94a3b8",
+    onAccent: "#09090b",
+    glow: "rgba(228, 228, 231, 0.1)",
+    borderSubtle: "rgba(255, 255, 255, 0.06)",
+    borderStrong: "rgba(255, 255, 255, 0.12)",
+  },
+  {
     id: "nocturne",
     name: "Nocturne",
-    tagline: "Cyan & violet obsidian",
+    tagline: "Cool slate & muted teal",
     bg0: "#090b10",
     bg1: "#0f131b",
     bg2: "#161c28",
@@ -32,87 +72,81 @@ export const THEME_ARCHETYPES: ThemeArchetype[] = [
     accent: "#5eead4",
     accent2: "#a78bfa",
     onAccent: "#071013",
-    glow: "rgba(94, 234, 212, 0.24)",
-  },
-  {
-    id: "obsidian",
-    name: "Obsidian",
-    tagline: "Monochrome mastering suite",
-    bg0: "#09090b",
-    bg1: "#111114",
-    bg2: "#19191f",
-    bg3: "#272730",
-    fg0: "#fafafa",
-    fg1: "#a1a1aa",
-    fg2: "#71717a",
-    accent: "#e4e4e7",
-    accent2: "#94a3b8",
-    onAccent: "#09090b",
-    glow: "rgba(228, 228, 231, 0.16)",
+    glow: "rgba(94, 234, 212, 0.12)",
+    borderSubtle: "rgba(255, 255, 255, 0.06)",
+    borderStrong: "rgba(255, 255, 255, 0.13)",
   },
   {
     id: "aurora",
     name: "Aurora",
-    tagline: "Emerald & glacial sky",
-    bg0: "#070d0e",
-    bg1: "#0d1618",
-    bg2: "#132024",
-    bg3: "#1d2f34",
+    tagline: "Forest slate & sage mint",
+    bg0: "#080d0e",
+    bg1: "#0e1517",
+    bg2: "#141f22",
+    bg3: "#1d2c30",
     fg0: "#ecfdf5",
     fg1: "#9cc3be",
     fg2: "#628783",
-    accent: "#34d399",
-    accent2: "#38bdf8",
+    accent: "#6ee7b7",
+    accent2: "#7dd3fc",
     onAccent: "#04120e",
-    glow: "rgba(52, 211, 153, 0.24)",
+    glow: "rgba(110, 231, 183, 0.12)",
+    borderSubtle: "rgba(255, 255, 255, 0.06)",
+    borderStrong: "rgba(255, 255, 255, 0.13)",
   },
   {
     id: "ember",
     name: "Ember",
-    tagline: "Warm amber & dusk coral",
-    bg0: "#100b09",
-    bg1: "#19110e",
-    bg2: "#241814",
-    bg3: "#35231e",
-    fg0: "#fff7ed",
+    tagline: "Warm espresso & muted amber",
+    bg0: "#100c0a",
+    bg1: "#18120f",
+    bg2: "#221915",
+    bg3: "#30231e",
+    fg0: "#faf5f0",
     fg1: "#cbb3a4",
     fg2: "#8e7568",
-    accent: "#fbbf24",
-    accent2: "#fb7185",
+    accent: "#fcd34d",
+    accent2: "#fda4af",
     onAccent: "#180f04",
-    glow: "rgba(251, 191, 36, 0.22)",
+    glow: "rgba(252, 211, 77, 0.12)",
+    borderSubtle: "rgba(255, 255, 255, 0.06)",
+    borderStrong: "rgba(255, 255, 255, 0.13)",
   },
   {
     id: "sakura",
     name: "Sakura",
-    tagline: "Velvet rose & plum",
-    bg0: "#0f0a12",
-    bg1: "#17101c",
-    bg2: "#221729",
-    bg3: "#32223c",
+    tagline: "Velvet plum & soft rose",
+    bg0: "#0e0a11",
+    bg1: "#16101a",
+    bg2: "#201726",
+    bg3: "#2e2136",
     fg0: "#fdf2f8",
     fg1: "#c7aec9",
     fg2: "#886f8c",
-    accent: "#f472b6",
-    accent2: "#c084fc",
+    accent: "#f9a8d4",
+    accent2: "#d8b4fe",
     onAccent: "#1a0712",
-    glow: "rgba(244, 114, 182, 0.24)",
+    glow: "rgba(249, 168, 212, 0.12)",
+    borderSubtle: "rgba(255, 255, 255, 0.06)",
+    borderStrong: "rgba(255, 255, 255, 0.13)",
   },
   {
     id: "cobalt",
     name: "Cobalt",
-    tagline: "Electric blue & indigo",
-    bg0: "#080c16",
-    bg1: "#0e1525",
-    bg2: "#151f36",
-    bg3: "#202e4e",
+    tagline: "Midnight navy & soft periwinkle",
+    bg0: "#080c14",
+    bg1: "#0e1422",
+    bg2: "#151d30",
+    bg3: "#1f2b46",
     fg0: "#eff6ff",
     fg1: "#a6b7d4",
     fg2: "#6a7c9b",
-    accent: "#60a5fa",
-    accent2: "#818cf8",
+    accent: "#93c5fd",
+    accent2: "#a5b4fc",
     onAccent: "#061020",
-    glow: "rgba(96, 165, 250, 0.25)",
+    glow: "rgba(147, 197, 253, 0.12)",
+    borderSubtle: "rgba(255, 255, 255, 0.06)",
+    borderStrong: "rgba(255, 255, 255, 0.13)",
   },
 ];
 
@@ -125,7 +159,7 @@ export function applyThemeToDocument(
   options: { micaSupported: boolean; focused: boolean; visible: boolean }
 ): void {
   const root = document.documentElement;
-  const theme = getArchetype(settings.themeArchetype);
+  const theme = getArchetype(settings.themeArchetype || DEFAULT_ARCHETYPE);
 
   root.style.setProperty("--bg-0", theme.bg0);
   root.style.setProperty("--bg-1", theme.bg1);
@@ -134,14 +168,16 @@ export function applyThemeToDocument(
   root.style.setProperty("--fg-0", theme.fg0);
   root.style.setProperty("--fg-1", theme.fg1);
   root.style.setProperty("--fg-2", theme.fg2);
+  root.style.setProperty("--border-subtle", theme.borderSubtle);
+  root.style.setProperty("--border-strong", theme.borderStrong);
 
   if (settings.accentHue !== null && Number.isFinite(settings.accentHue)) {
     const hue = ((settings.accentHue % 360) + 360) % 360;
     const hue2 = (hue + 48) % 360;
-    root.style.setProperty("--accent", `hsl(${hue} 86% 68%)`);
-    root.style.setProperty("--accent-2", `hsl(${hue2} 84% 72%)`);
-    root.style.setProperty("--on-accent", "#090b10");
-    root.style.setProperty("--glow", `hsla(${hue}, 86%, 64%, 0.24)`);
+    root.style.setProperty("--accent", `hsl(${hue} 70% 72%)`);
+    root.style.setProperty("--accent-2", `hsl(${hue2} 66% 74%)`);
+    root.style.setProperty("--on-accent", "#09090b");
+    root.style.setProperty("--glow", `hsla(${hue}, 70%, 64%, 0.12)`);
   } else {
     root.style.setProperty("--accent", theme.accent);
     root.style.setProperty("--accent-2", theme.accent2);
@@ -154,6 +190,7 @@ export function applyThemeToDocument(
 
   const micaActive = options.micaSupported && settings.mica;
   root.dataset.mica = micaActive ? "true" : "false";
+  root.dataset.motion = settings.reduceMotion ? "reduced" : "normal";
   root.dataset.reduceMotion = settings.reduceMotion ? "true" : "false";
   root.dataset.performance = settings.performance;
   root.dataset.pausedMotion =

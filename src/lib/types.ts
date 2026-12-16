@@ -105,7 +105,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   muted: false,
   normalizeVolume: true,
   autoplayRadio: true,
-  themeArchetype: "nocturne",
+  themeArchetype: "studio",
   accentHue: null,
   surfaceOpacity: 0.78,
   mica: true,

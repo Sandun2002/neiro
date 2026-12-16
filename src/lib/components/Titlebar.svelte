@@ -43,20 +43,20 @@
     </div>
   </div>
 
-  <!-- Centered command / search pill -->
+  <!-- Centered command / search input -->
   <button
     type="button"
     onclick={() => (appStore.commandPaletteOpen = true)}
-    class="group flex items-center justify-between gap-3 w-[min(420px,44vw)] h-7 px-3 rounded-full bg-white/[0.045] hover:bg-white/[0.08] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--fg-2)] transition"
+    class="group flex items-center justify-between gap-3 w-[min(420px,44vw)] h-7 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.07] border border-white/[0.06] text-xs text-[var(--fg-2)] transition active:scale-[0.99]"
     title="Open Command Palette (Ctrl+K)"
   >
     <span class="flex items-center gap-2 truncate">
-      <Icon name="search" size={13} class="text-[var(--fg-2)] group-hover:text-[var(--accent)] transition" />
+      <Icon name="search" size={13} class="text-[var(--fg-2)] group-hover:text-[var(--fg-0)] transition" />
       <span class="truncate group-hover:text-[var(--fg-1)] transition">
         Search YouTube Music, library, commands...
       </span>
     </span>
-    <kbd class="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[var(--fg-1)] shrink-0">
+    <kbd class="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-[var(--fg-2)] shrink-0">
       Ctrl K
     </kbd>
   </button>
@@ -66,19 +66,23 @@
     <button
       type="button"
       onclick={() => appStore.navigate({ kind: "settings", section: "ytm" })}
-      class="hidden sm:flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition {appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium
-        ? 'bg-[var(--glow)] border-[var(--accent)]/40 text-[var(--accent)]'
-        : 'bg-white/[0.04] border-[var(--border-subtle)] text-[var(--fg-1)] hover:bg-white/[0.08]'}"
+      class="hidden sm:flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium bg-white/[0.045] hover:bg-white/[0.08] text-[var(--fg-1)] transition"
       title="YouTube Music & Premium status"
     >
-      <Icon name="crown" size={12} />
+      <span
+        class="size-1.5 rounded-full shrink-0 {appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium
+          ? 'bg-emerald-400'
+          : appStore.ytmAccount.signedIn
+            ? 'bg-amber-400'
+            : 'bg-white/30'}"
+      ></span>
       <span>
         {#if appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium}
           YTM Premium
         {:else if appStore.ytmAccount.signedIn}
           YTM Connected
         {:else}
-          YTM Premium Ready
+          YTM Signed Out
         {/if}
       </span>
     </button>

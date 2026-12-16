@@ -4,20 +4,22 @@
 @import "@fontsource-variable/jetbrains-mono";
 
 :root {
-  --bg-0: #090b10;
-  --bg-1: #0f131b;
-  --bg-2: #161c28;
-  --bg-3: #222a3a;
-  --fg-0: #f1f5f9;
-  --fg-1: #a7b4c8;
-  --fg-2: #6b788e;
-  --accent: #5eead4;
-  --accent-2: #a78bfa;
-  --on-accent: #071013;
-  --glow: rgba(94, 234, 212, 0.22);
+  --bg-0: #0b0b0d;
+  --bg-1: #121215;
+  --bg-2: #19191d;
+  --bg-3: #222228;
+  --fg-0: #f4f4f6;
+  --fg-1: #b4b4be;
+  --fg-2: #737380;
+  --accent: #f4f4f6;
+  --accent-2: #a1a1aa;
+  --on-accent: #09090b;
+  --glow: rgba(255, 255, 255, 0.08);
+  --track-tint: rgba(255, 255, 255, 0.06);
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
   --surface-alpha: 0.78;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.13);
   --radius-s: 10px;
   --radius-m: 14px;
   --radius-l: 20px;
@@ -78,23 +80,35 @@ img {
   background-color: color-mix(in srgb, var(--bg-0) calc(var(--surface-alpha) * 100%), transparent);
 }
 
+.atmosphere-wash {
+  background: radial-gradient(
+    68% 42% at 32% 0%,
+    color-mix(in srgb, var(--track-tint) 16%, transparent) 0%,
+    transparent 100%
+  );
+  transition: background 600ms var(--ease-out-expo), opacity 400ms ease;
+}
+
 .glass-surface {
-  background-color: color-mix(in srgb, var(--bg-1) 82%, transparent);
+  background-color: color-mix(in srgb, var(--bg-1) 88%, transparent);
   border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(18px);
 }
 
 [data-mica="true"] .glass-surface {
-  background-color: color-mix(in srgb, var(--bg-1) calc(var(--surface-alpha) * 72%), transparent);
+  background-color: color-mix(in srgb, var(--bg-1) calc(var(--surface-alpha) * 76%), transparent);
 }
 
 .card-surface {
-  background-color: color-mix(in srgb, var(--bg-2) 72%, transparent);
-  border: 1px solid var(--border-subtle);
+  background-color: transparent;
+  border: 1px solid transparent;
+  transition:
+    background-color 180ms var(--ease-out-expo),
+    transform 180ms var(--ease-out-expo);
 }
 
 .card-surface:hover {
-  background-color: color-mix(in srgb, var(--bg-3) 76%, transparent);
-  border-color: var(--border-strong);
+  background-color: rgba(255, 255, 255, 0.04);
 }
 
 /* Custom slim scrollbars */
@@ -125,27 +139,47 @@ img {
   background: transparent;
 }
 
-/* Ambient orb & motion throttling */
-@keyframes ambient-float {
+/* Restrained view transition & equalizer motion */
+@keyframes view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-view-enter {
+  animation: view-enter 200ms var(--ease-out-expo) both;
+}
+
+@keyframes eq-bar {
   0%, 100% {
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: scaleY(0.28);
   }
   50% {
-    transform: translate3d(18px, -12px, 0) scale(1.06);
+    transform: scaleY(1);
   }
 }
 
-.ambient-orb {
-  animation: ambient-float 18s ease-in-out infinite;
-  will-change: transform;
+.eq-bar {
+  transform-origin: bottom;
+  animation: eq-bar 0.85s ease-in-out infinite;
 }
 
-[data-paused-motion="true"] .ambient-orb,
-[data-reduce-motion="true"] .ambient-orb {
-  animation-play-state: paused !important;
+[data-motion="reduced"] .animate-view-enter,
+[data-motion="reduced"] .eq-bar,
+[data-reduce-motion="true"] .animate-view-enter,
+[data-reduce-motion="true"] .eq-bar {
   animation: none !important;
+  transition: none !important;
 }
 
+[data-motion="reduced"] *,
+[data-motion="reduced"] *::before,
+[data-motion="reduced"] *::after,
 [data-reduce-motion="true"] *,
 [data-reduce-motion="true"] *::before,
 [data-reduce-motion="true"] *::after {

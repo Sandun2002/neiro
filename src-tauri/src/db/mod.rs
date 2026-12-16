@@ -1596,7 +1596,7 @@ mod tests {
     fn settings_defaults_and_partial_patch() {
         let db = Database::open_in_memory().expect("open db");
         let initial = db.get_settings().unwrap();
-        assert_eq!(initial.theme_archetype, "nocturne");
+        assert_eq!(initial.theme_archetype, "studio");
         assert_eq!(initial.ytm_audio_quality, "best_premium");
         assert!(initial.ytm_stream_with_account);
 

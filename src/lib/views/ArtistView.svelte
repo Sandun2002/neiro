@@ -54,17 +54,8 @@
   </div>
 {:else}
   <div class="max-w-6xl mx-auto space-y-8 pb-8">
-    <section class="relative overflow-hidden rounded-3xl border border-[var(--border-subtle)] p-6 sm:p-8 glass-surface flex flex-col sm:flex-row sm:items-end gap-6">
-      {#if detail.coverUrl}
-        <img
-          src={detail.coverUrl}
-          alt=""
-          aria-hidden="true"
-          class="pointer-events-none absolute inset-0 size-full object-cover opacity-20 blur-2xl scale-105"
-        />
-      {/if}
-
-      <div class="relative z-10 size-32 shrink-0 rounded-full overflow-hidden border border-white/15 shadow-2xl bg-white/[0.05] grid place-items-center">
+    <section class="relative overflow-hidden bg-gradient-to-b from-white/[0.04] to-transparent -mx-6 -mt-6 px-6 pt-8 pb-6 mb-2 flex flex-col sm:flex-row sm:items-end gap-6">
+      <div class="relative z-10 size-32 shrink-0 rounded-full overflow-hidden ring-1 ring-white/[0.08] shadow-2xl bg-white/[0.05] grid place-items-center">
         <CoverImage
           src={detail.coverUrl}
           alt={detail.name}
@@ -76,7 +67,7 @@
       </div>
 
       <div class="relative z-10 min-w-0 flex-1 space-y-2">
-        <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent)]">
+        <div class="text-[11px] font-medium uppercase tracking-wider text-[var(--fg-2)]">
           Artist {detail.subscribers ? `· ${detail.subscribers}` : ""}
         </div>
         <h1 class="font-display text-3xl sm:text-4xl font-bold text-[var(--fg-0)] truncate">
@@ -91,7 +82,7 @@
             <button
               type="button"
               onclick={() => detail && void playerStore.playContext(detail.topSongs, false)}
-              class="inline-flex items-center gap-2 h-9 px-4 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--on-accent)] hover:opacity-90 transition"
+              class="inline-flex items-center gap-2 rounded-full h-10 px-6 text-xs font-semibold bg-[var(--fg-0)] text-[var(--bg-0)] hover:scale-[1.02] active:scale-[0.98] transition"
             >
               <Icon name="play" size={13} />
               <span>Play Top Songs</span>

@@ -64,30 +64,30 @@
 <button
   type="button"
   onclick={openItem}
-  class="card-surface w-[168px] shrink-0 rounded-2xl p-3 text-left transition group flex flex-col gap-2.5"
+  class="card-surface w-[168px] shrink-0 rounded-xl p-2.5 text-left transition group flex flex-col gap-2.5 active:scale-[0.98]"
 >
   <div
-    class="relative w-full aspect-square overflow-hidden border border-white/10 bg-white/[0.04] grid place-items-center {isArtist
+    class="relative w-full aspect-square overflow-hidden ring-1 ring-white/[0.07] bg-white/[0.04] grid place-items-center {isArtist
       ? 'rounded-full'
-      : 'rounded-xl'}"
+      : 'rounded-lg'}"
   >
     <CoverImage
       src={coverUrl}
       alt={title}
-      class="size-full object-cover group-hover:scale-105 transition-transform duration-300"
+      class="size-full object-cover group-hover:scale-[1.03] transition-transform duration-200 ease-[var(--ease-out-expo)]"
       fallbackIcon={isArtist ? "music" : "disc"}
       fallbackSize={26}
     />
 
     {#if item.kind === "track"}
       <div
-        class="absolute bottom-2 right-2 size-9 rounded-full bg-[var(--accent)] text-[var(--on-accent)] grid place-items-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
+        class="absolute bottom-2 right-2 size-9 rounded-full bg-[#f4f4f6] text-[#09090b] grid place-items-center shadow-xl opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 ease-[var(--ease-out-expo)]"
       >
         <Icon name="play" size={14} />
       </div>
     {:else}
       <div
-        class="absolute bottom-2 right-2 size-8 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[var(--fg-0)] grid place-items-center shadow-lg opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
+        class="absolute bottom-2 right-2 size-8 rounded-full bg-black/65 backdrop-blur-md ring-1 ring-white/15 text-[var(--fg-0)] grid place-items-center shadow-lg opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 ease-[var(--ease-out-expo)]"
       >
         <Icon name="chevron-right" size={14} />
       </div>
@@ -95,10 +95,10 @@
   </div>
 
   <div class="min-w-0 {isArtist ? 'text-center' : ''}">
-    <div class="text-xs font-semibold text-[var(--fg-0)] truncate group-hover:text-[var(--accent)] transition">
+    <div class="text-[13px] font-medium text-[var(--fg-0)] truncate transition">
       {title}
     </div>
-    <div class="text-[11px] text-[var(--fg-2)] truncate mt-0.5">
+    <div class="text-[11.5px] text-[var(--fg-2)] truncate mt-0.5">
       {subtitle}
     </div>
   </div>

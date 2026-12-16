@@ -3,6 +3,7 @@
   import { appStore } from "$lib/stores/app.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
   import { formatArtists, formatDurationMs } from "$lib/utils/format";
+  import CoverImage from "./CoverImage.svelte";
   import Icon from "./Icon.svelte";
   import LyricsPanel from "./LyricsPanel.svelte";
 
@@ -39,15 +40,15 @@
 </script>
 
 {#if tab}
-  <aside class="w-[330px] shrink-0 border-l border-[var(--border-subtle)] bg-black/25 backdrop-blur-xl flex flex-col min-h-0">
+  <aside class="w-[330px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-1)]/88 backdrop-blur-xl flex flex-col min-h-0 transition-all duration-200 ease-[var(--ease-out-expo)]">
     <!-- Drawer header tabs -->
     <div class="h-12 px-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
-      <div class="flex items-center gap-1">
+      <div class="flex items-center gap-0.5 bg-white/[0.04] p-0.5 rounded-lg">
         {#each ["queue", "lyrics", "fx"] as const as item}
           <button
             type="button"
             onclick={() => (appStore.rightDrawer = item)}
-            class="px-2.5 py-1 rounded-lg text-xs font-medium capitalize transition {tab === item
+            class="px-2.5 py-1 rounded-md text-xs font-medium capitalize transition {tab === item
               ? 'bg-white/[0.1] text-[var(--fg-0)]'
               : 'text-[var(--fg-2)] hover:text-[var(--fg-0)]'}"
           >
@@ -108,13 +109,15 @@
               <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-2)] mb-2">
                 Now Playing
               </div>
-              <div class="card-surface rounded-xl p-2.5 flex items-center gap-3">
-                <div class="size-10 rounded-lg overflow-hidden bg-[var(--glow)] grid place-items-center shrink-0 border border-white/10">
-                  {#if playerStore.currentTrack.coverUrl}
-                    <img src={playerStore.currentTrack.coverUrl} alt={playerStore.currentTrack.title} class="size-full object-cover" />
-                  {:else}
-                    <Icon name="music" size={16} class="text-[var(--accent)]" />
-                  {/if}
+              <div class="bg-white/[0.05] rounded-xl p-2.5 flex items-center gap-3">
+                <div class="size-10 rounded-lg overflow-hidden bg-white/[0.06] ring-1 ring-white/[0.07] grid place-items-center shrink-0">
+                  <CoverImage
+                    src={playerStore.currentTrack.coverUrl}
+                    alt={playerStore.currentTrack.title}
+                    class="size-full object-cover"
+                    fallbackIcon="music"
+                    fallbackSize={16}
+                  />
                 </div>
                 <div class="min-w-0 flex-1">
                   <div class="text-sm font-medium text-[var(--fg-0)] truncate">
@@ -135,8 +138,9 @@
               </span>
               <div class="flex items-center gap-1.5">
                 {#if playerStore.shuffle}
-                  <span class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--glow)] text-[var(--accent)]">
-                    Shuffled
+                  <span class="inline-flex items-center gap-1.5 text-[10px] font-medium px-2 py-0.5 rounded-md bg-white/[0.06] text-[var(--fg-1)]">
+                    <span class="size-1.5 rounded-full bg-emerald-400"></span>
+                    <span>Shuffled</span>
                   </span>
                 {/if}
                 {#if upcomingCount > 0}

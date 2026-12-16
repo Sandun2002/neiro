@@ -74,20 +74,19 @@
 </script>
 
 <aside
-  class="shrink-0 flex flex-col border-r border-[var(--border-subtle)] bg-black/20 transition-[width] duration-200 {appStore.sidebarCollapsed
+  class="shrink-0 flex flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-1)]/85 transition-[width] duration-200 ease-[var(--ease-out-expo)] {appStore.sidebarCollapsed
     ? 'w-[68px]'
     : 'w-[236px]'}"
 >
   <!-- Brand mark -->
   <div class="px-3.5 pt-4 pb-3 flex items-center gap-3">
     <div
-      class="size-9 shrink-0 rounded-xl grid place-items-center shadow-[0_0_24px_var(--glow)] border border-white/10"
-      style="background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 26%, var(--bg-2)), color-mix(in srgb, var(--accent-2) 22%, var(--bg-1)));"
+      class="size-8 shrink-0 rounded-lg grid place-items-center bg-white/[0.06] border border-white/[0.07]"
     >
-      <svg viewBox="0 0 100 100" class="size-5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 100 100" class="size-4.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
         <path
           d="M 24 78 L 24 24 L 50 56 L 76 22 L 76 76"
-          stroke="var(--accent)"
+          stroke="var(--fg-0)"
           stroke-width="11"
         />
         <circle cx="76" cy="22" r="6" fill="var(--fg-0)" />
@@ -112,17 +111,20 @@
       <button
         type="button"
         onclick={() => appStore.navigate(item.route)}
-        class="w-full flex items-center gap-3 px-2.5 h-9 rounded-xl text-[13.5px] font-medium transition {active
-          ? 'bg-white/[0.09] text-[var(--fg-0)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-          : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.045]'} {appStore.sidebarCollapsed
+        class="relative w-full flex items-center gap-3 px-2.5 h-9 rounded-lg text-[13.5px] transition active:scale-[0.985] {active
+          ? 'bg-white/[0.06] text-[var(--fg-0)] font-medium'
+          : 'text-[var(--fg-1)] font-normal hover:text-[var(--fg-0)] hover:bg-white/[0.04]'} {appStore.sidebarCollapsed
           ? 'justify-center px-0'
           : ''}"
         title={appStore.sidebarCollapsed ? item.label : undefined}
       >
+        {#if active && !appStore.sidebarCollapsed}
+          <span class="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--accent)]"></span>
+        {/if}
         <Icon
           name={item.icon}
           size={17}
-          class={active ? "text-[var(--accent)] shrink-0" : "shrink-0 opacity-85"}
+          class={active ? "text-[var(--fg-0)] shrink-0" : "shrink-0 opacity-75"}
         />
         {#if !appStore.sidebarCollapsed}
           <span class="truncate">{item.label}</span>
@@ -184,16 +186,18 @@
           <button
             type="button"
             onclick={() => appStore.navigate({ kind: "playlist", id: pl.id })}
-            class="w-full flex items-center gap-2.5 px-2 h-9 rounded-xl text-left text-[13px] transition {active
-              ? 'bg-white/[0.09] text-[var(--fg-0)]'
-              : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.045]'} {appStore.sidebarCollapsed
+            class="relative w-full flex items-center gap-2.5 px-2 h-9 rounded-lg text-left text-[13px] transition active:scale-[0.985] {active
+              ? 'bg-white/[0.06] text-[var(--fg-0)] font-medium'
+              : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.04]'} {appStore.sidebarCollapsed
               ? 'justify-center px-0'
               : ''}"
             title={pl.name}
           >
+            {#if active && !appStore.sidebarCollapsed}
+              <span class="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--accent)]"></span>
+            {/if}
             <div
-              class="size-6 shrink-0 rounded-md grid place-items-center text-[11px] font-semibold text-[var(--fg-0)] border border-white/10"
-              style="background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 30%, var(--bg-2)), color-mix(in srgb, var(--accent-2) 28%, var(--bg-3)));"
+              class="size-7 shrink-0 rounded-md grid place-items-center text-[11px] font-semibold text-[var(--fg-0)] bg-white/[0.07] ring-1 ring-white/[0.06]"
             >
               {pl.name.slice(0, 1).toUpperCase()}
             </div>
@@ -209,20 +213,23 @@
           <button
             type="button"
             onclick={() => appStore.navigate({ kind: "remotePlaylist", id: ypl.id })}
-            class="w-full flex items-center gap-2.5 px-2 h-9 rounded-xl text-left text-[13px] transition {active
-              ? 'bg-white/[0.09] text-[var(--fg-0)]'
-              : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.045]'} {appStore.sidebarCollapsed
+            class="relative w-full flex items-center gap-2.5 px-2 h-9 rounded-lg text-left text-[13px] transition active:scale-[0.985] {active
+              ? 'bg-white/[0.06] text-[var(--fg-0)] font-medium'
+              : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.04]'} {appStore.sidebarCollapsed
               ? 'justify-center px-0'
               : ''}"
             title={ypl.title}
           >
-            <div class="size-6 shrink-0 rounded-md overflow-hidden border border-white/10 bg-white/[0.05] grid place-items-center">
+            {#if active && !appStore.sidebarCollapsed}
+              <span class="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-[var(--accent)]"></span>
+            {/if}
+            <div class="size-7 shrink-0 rounded-md overflow-hidden bg-white/[0.05] ring-1 ring-white/[0.06] grid place-items-center">
               <CoverImage
                 src={ypl.coverUrl}
                 alt={ypl.title}
                 class="size-full object-cover"
                 fallbackIcon="library"
-                fallbackSize={12}
+                fallbackSize={13}
               />
             </div>
             {#if !appStore.sidebarCollapsed}
