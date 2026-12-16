@@ -16,6 +16,38 @@ use crate::ytmusic::auth::{is_signed_in_cookies, TempCookieFile};
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+static DETECTED_JS_RUNTIME: std::sync::OnceLock<Option<&'static str>> =
+    std::sync::OnceLock::new();
+
+fn probe_binary_sync(bin: &str, arg: &str) -> bool {
+    let mut cmd = std::process::Command::new(bin);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.arg(arg)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn detect_js_runtime() -> Option<&'static str> {
+    *DETECTED_JS_RUNTIME.get_or_init(|| {
+        if probe_binary_sync("deno", "--version") {
+            Some("deno")
+        } else if probe_binary_sync("node", "--version") {
+            Some("node")
+        } else if probe_binary_sync("qjs", "--version") {
+            Some("quickjs")
+        } else {
+            None
+        }
+    })
+}
+
 static AUTH_YTDLP_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
 
 pub fn clear_auth_cooldown() {
@@ -329,6 +361,13 @@ async fn resolve_via_ytdlp(
                         AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
                         return Ok(info);
                     }
+                    #[cfg(debug_assertions)]
+                    eprintln!(
+                        "[stream] attempt 1 non-premium stream for {video_id}: format_id={:?} bitrate={:?}kbps js_runtime={:?}",
+                        info.format_id,
+                        info.bitrate_kbps,
+                        detect_js_runtime()
+                    );
                     best_fallback = Some(info);
                 }
                 Err(e) => {
@@ -356,6 +395,15 @@ async fn resolve_via_ytdlp(
                         if info.is_premium_stream {
                             AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
                             return Ok(info);
+                        }
+                        #[cfg(debug_assertions)]
+                        if quality == "best_premium" {
+                            eprintln!(
+                                "[stream] attempt 2 non-premium stream for {video_id}: format_id={:?} bitrate={:?}kbps js_runtime={:?}",
+                                info.format_id,
+                                info.bitrate_kbps,
+                                detect_js_runtime()
+                            );
                         }
                         if best_fallback.is_none() {
                             best_fallback = Some(info);
@@ -433,6 +481,16 @@ async fn run_ytdlp(
         "-f",
         fmt,
     ]);
+
+    match detect_js_runtime() {
+        Some(rt @ ("node" | "quickjs")) => {
+            cmd.args(["--js-runtimes", rt, "--remote-components", "ejs:github"]);
+        }
+        Some(rt) => {
+            cmd.args(["--js-runtimes", rt]);
+        }
+        None => {}
+    }
 
     if let Some(ck) = cookie_path {
         cmd.arg("--cookies").arg(ck);
