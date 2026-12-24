@@ -105,13 +105,15 @@
         onclick={() => void playerStore.togglePlay()}
         disabled={!track}
         class="size-8 grid place-items-center rounded-full bg-[var(--fg-0)] text-[var(--bg-0)] hover:scale-105 disabled:opacity-40 transition mx-0.5"
-        aria-label={playerStore.loadingTrackId === track?.id || playerStore.isBuffering
-          ? "Buffering"
-          : playerStore.isPlaying
-            ? "Pause"
-            : "Play"}
+        aria-label={playerStore.connectionState === "reconnecting"
+          ? "Reconnecting"
+          : playerStore.loadingTrackId === track?.id || playerStore.isBuffering
+            ? "Buffering"
+            : playerStore.isPlaying
+              ? "Pause"
+              : "Play"}
       >
-        {#if playerStore.loadingTrackId === track?.id || playerStore.isBuffering}
+        {#if playerStore.loadingTrackId === track?.id || playerStore.isBuffering || playerStore.connectionState === "reconnecting"}
           <span class="size-3.5 rounded-full border-2 border-[var(--bg-0)] border-t-transparent animate-spin"></span>
         {:else}
           <Icon name={playerStore.isPlaying ? "pause" : "play"} size={14} />

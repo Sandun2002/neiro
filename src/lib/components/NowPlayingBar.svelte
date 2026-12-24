@@ -31,6 +31,17 @@
   const progress = $derived(
     playerStore.duration > 0 ? Math.min(100, (displayTime / playerStore.duration) * 100) : 0
   );
+  const bufferedProgress = $derived(
+    playerStore.duration > 0
+      ? Math.min(100, (playerStore.bufferedTime / playerStore.duration) * 100)
+      : 0
+  );
+  const isSpinning = $derived(
+    Boolean(track) &&
+      (playerStore.loadingTrackId === track?.id ||
+        playerStore.isBuffering ||
+        playerStore.connectionState === "reconnecting")
+  );
   const liked = $derived(libraryStore.isLiked(track?.id));
   const volumePercent = $derived(
     appStore.settings.muted ? 0 : Math.round(appStore.settings.volume * 100)
@@ -95,8 +106,22 @@
         <div class="text-sm font-semibold text-[var(--fg-0)] truncate leading-tight">
           {track.title}
         </div>
-        <div class="text-xs text-[var(--fg-2)] truncate mt-0.5">
-          {formatArtists(track.artists)}
+        <div class="text-xs text-[var(--fg-2)] flex items-center gap-1.5 min-w-0 mt-0.5">
+          <span class="truncate">{formatArtists(track.artists)}</span>
+          {#if playerStore.connectionState === "reconnecting"}
+            <span class="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 text-[10px] font-medium leading-4">
+              Reconnecting...
+            </span>
+          {:else if playerStore.connectionState === "error"}
+            <button
+              type="button"
+              onclick={() => void playerStore.togglePlay()}
+              class="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[10px] font-medium leading-4 transition cursor-pointer"
+              title={playerStore.lastErrorMessage ?? "Retry playback"}
+            >
+              Retry
+            </button>
+          {/if}
         </div>
       </div>
 
@@ -152,22 +177,26 @@
         onclick={() => void playerStore.togglePlay()}
         disabled={!track}
         class="size-9 grid place-items-center rounded-full bg-[#f4f4f6] text-[#09090b] hover:scale-105 active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition-transform duration-150 shadow-lg"
-        title={playerStore.loadingTrackId === track?.id
-          ? "Loading... (click to pause)"
-          : playerStore.isBuffering
-            ? "Buffering... (click to pause)"
-            : playerStore.isPlaying
-              ? "Pause (Space)"
-              : "Play (Space)"}
-        aria-label={playerStore.loadingTrackId === track?.id
-          ? "Loading, click to pause"
-          : playerStore.isBuffering
-            ? "Buffering, click to pause"
-            : playerStore.isPlaying
-              ? "Pause"
-              : "Play"}
+        title={playerStore.connectionState === "reconnecting"
+          ? "Reconnecting... (click to pause)"
+          : playerStore.loadingTrackId === track?.id
+            ? "Loading... (click to pause)"
+            : playerStore.isBuffering
+              ? "Buffering... (click to pause)"
+              : playerStore.isPlaying
+                ? "Pause (Space)"
+                : "Play (Space)"}
+        aria-label={playerStore.connectionState === "reconnecting"
+          ? "Reconnecting, click to pause"
+          : playerStore.loadingTrackId === track?.id
+            ? "Loading, click to pause"
+            : playerStore.isBuffering
+              ? "Buffering, click to pause"
+              : playerStore.isPlaying
+                ? "Pause"
+                : "Play"}
       >
-        {#if playerStore.loadingTrackId === track?.id || playerStore.isBuffering}
+        {#if isSpinning}
           <span class="size-4 rounded-full border-2 border-[#09090b] border-t-transparent animate-spin"></span>
         {:else}
           <Icon name={playerStore.isPlaying ? "pause" : "play"} size={16} />
@@ -218,6 +247,10 @@
         {/if}
 
         <div class="relative w-full h-[3px] group-hover:h-[5px] transition-[height] duration-150 rounded-full bg-white/[0.14]">
+          <div
+            class="absolute inset-y-0 left-0 rounded-full bg-white/[0.22] transition-[width] duration-300"
+            style={`width: ${bufferedProgress}%;`}
+          ></div>
           <div
             class="absolute inset-y-0 left-0 rounded-full bg-[var(--fg-0)]"
             style={`width: ${progress}%;`}
