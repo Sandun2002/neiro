@@ -144,6 +144,9 @@ class PlayerStore {
     this.engine.onStalled = () => {
       this.scheduleRecovery("Connection stalled");
     };
+    this.engine.onOutputDeviceDisconnected = () => {
+      appStore.toast("Audio output disconnected — playback paused", "info");
+    };
     this.engine.onEnded = () => {
       this.clearRetryTimer();
       const upcoming = this.getUpcomingTrack();
@@ -642,8 +645,14 @@ class PlayerStore {
     this.engine.setVolume(appStore.settings.volume, appStore.settings.muted);
     this.engine.setMono(appStore.settings.monoAudio);
     this.engine.applyEffects(appStore.settings.effects);
+    void this.engine.setOutputDevice(appStore.settings.outputDeviceId);
     this.applyNormalizationForCurrent();
     this.syncPresence();
+  }
+
+  async selectOutputDevice(deviceId: string): Promise<void> {
+    await this.engine.setOutputDevice(deviceId);
+    await appStore.updateSettings({ outputDeviceId: deviceId });
   }
 
   handleExternalCommand(cmd: "toggle" | "next" | "prev"): void {

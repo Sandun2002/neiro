@@ -12,6 +12,36 @@
   let didScrub = false;
   let ignoreNextChange = false;
   let hoverPct = $state<number | null>(null);
+  let outputMenuOpen = $state(false);
+  let outputDevices = $state<{ deviceId: string; label: string }[]>([]);
+  let outputMenuEl = $state<HTMLElement | null>(null);
+
+  async function toggleOutputMenu() {
+    if (outputMenuOpen) {
+      outputMenuOpen = false;
+      return;
+    }
+    outputDevices = await playerStore.engine.listOutputDevices();
+    outputMenuOpen = true;
+  }
+
+  $effect(() => {
+    if (!outputMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (outputMenuEl && !outputMenuEl.contains(e.target as Node)) {
+        outputMenuOpen = false;
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") outputMenuOpen = false;
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  });
   const hoverTime = $derived(
     hoverPct !== null && playerStore.duration > 0 ? (hoverPct / 100) * playerStore.duration : 0
   );
@@ -354,6 +384,78 @@
     </button>
 
     <div class="flex items-center gap-1.5 ml-1">
+      <div class="relative" bind:this={outputMenuEl}>
+        <button
+          type="button"
+          onclick={() => void toggleOutputMenu()}
+          class="size-7 grid place-items-center rounded-lg transition {outputMenuOpen
+            ? 'text-[var(--fg-0)] bg-white/[0.1]'
+            : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.06]'}"
+          title="Audio Output Device"
+          aria-label="Select audio output device"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
+          </svg>
+        </button>
+
+        {#if outputMenuOpen}
+          <div
+            class="absolute bottom-10 right-0 z-50 w-60 p-1.5 rounded-xl bg-[var(--bg-2)]/95 backdrop-blur-2xl border border-white/[0.1] shadow-2xl space-y-0.5"
+          >
+            <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+              Output Device
+            </div>
+            {#if outputDevices.length === 0}
+              <button
+                type="button"
+                onclick={() => {
+                  outputMenuOpen = false;
+                  void playerStore.selectOutputDevice("");
+                }}
+                class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 hover:bg-white/[0.08] text-[var(--fg-0)] transition"
+              >
+                <span class="truncate">System Default</span>
+                {#if !appStore.settings.outputDeviceId || appStore.settings.outputDeviceId === "default"}
+                  <Icon name="check" size={13} class="text-[var(--accent)] shrink-0" />
+                {/if}
+              </button>
+            {:else}
+              {#each outputDevices as dev (dev.deviceId)}
+                {@const active =
+                  (appStore.settings.outputDeviceId || "default") === dev.deviceId ||
+                  (!appStore.settings.outputDeviceId && dev.deviceId === "default")}
+                <button
+                  type="button"
+                  onclick={() => {
+                    outputMenuOpen = false;
+                    void playerStore.selectOutputDevice(
+                      dev.deviceId === "default" ? "" : dev.deviceId
+                    );
+                  }}
+                  class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 hover:bg-white/[0.08] text-[var(--fg-0)] transition"
+                >
+                  <span class="truncate">{dev.label}</span>
+                  {#if active}
+                    <Icon name="check" size={13} class="text-[var(--accent)] shrink-0" />
+                  {/if}
+                </button>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </div>
+
       <button
         type="button"
         onclick={() => void playerStore.toggleMute()}

@@ -69,6 +69,8 @@ export class AudioEngine {
   private targetVolume = 1;
   private targetMuted = false;
   private monoEnabled = false;
+  private selectedDeviceId = "";
+  private lastOutputDeviceCount: number | null = null;
   private loadSeq = 0;
   private preloadSeq = 0;
   private pauseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -87,6 +89,7 @@ export class AudioEngine {
   onError?: (message: string) => void;
   onStalled?: () => void;
   onProgress?: (bufferedEndSecs: number) => void;
+  onOutputDeviceDisconnected?: () => void;
 
   private get standbyDeck(): AudioDeck {
     return this.activeDeck === this.deckA ? this.deckB : this.deckA;
@@ -274,6 +277,69 @@ export class AudioEngine {
     const signal = this.abortController.signal;
     this.bindDeckListeners(this.deckA, signal);
     this.bindDeckListeners(this.deckB, signal);
+
+    if (typeof navigator !== "undefined" && navigator.mediaDevices?.addEventListener) {
+      void this.listOutputDevices().then((devs) => {
+        this.lastOutputDeviceCount = devs.length;
+      });
+      navigator.mediaDevices.addEventListener(
+        "devicechange",
+        () => {
+          void (async () => {
+            const devs = await this.listOutputDevices();
+            const prevCount = this.lastOutputDeviceCount;
+            this.lastOutputDeviceCount = devs.length;
+            if (this.audio.paused) return;
+            const selectedMissing =
+              this.selectedDeviceId !== "" &&
+              this.selectedDeviceId !== "default" &&
+              !devs.some((d) => d.deviceId === this.selectedDeviceId);
+            const countDecreased = prevCount !== null && devs.length < prevCount;
+            if (selectedMissing || countDecreased) {
+              this.pause();
+              this.onOutputDeviceDisconnected?.();
+            }
+          })();
+        },
+        { signal }
+      );
+    }
+  }
+
+  async listOutputDevices(): Promise<{ deviceId: string; label: string }[]> {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) {
+      return [];
+    }
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const outputs = all.filter((d) => d.kind === "audiooutput");
+      return outputs.map((d, idx) => ({
+        deviceId: d.deviceId,
+        label:
+          d.deviceId === "default"
+            ? "System Default"
+            : d.label?.trim() || `Output Device ${idx + 1}`,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async setOutputDevice(deviceId: string): Promise<boolean> {
+    const targetId = deviceId || "";
+    this.selectedDeviceId = targetId;
+    type SinkAudio = HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+    const elA = this.deckA.audio as SinkAudio;
+    const elB = this.deckB.audio as SinkAudio;
+    if (typeof elA.setSinkId !== "function" || typeof elB.setSinkId !== "function") {
+      return false;
+    }
+    try {
+      await Promise.all([elA.setSinkId(targetId), elB.setSinkId(targetId)]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private startStallWatchdog(): void {
