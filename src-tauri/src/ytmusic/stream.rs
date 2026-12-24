@@ -311,15 +311,16 @@ async fn try_native_android_vr(
     let mut data: Option<Value> = None;
     let mut last_err = AppError::Internal("native player request failed".into());
 
-    for attempt in 0..2u32 {
+    for attempt in 0..3u32 {
         let client = if attempt == 0 {
             http
         } else {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            let delay_ms = if attempt == 1 { 300 } else { 900 };
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             http_fresh
         };
 
-        let attempt_res = tokio::time::timeout(Duration::from_secs(10), async {
+        let attempt_res = tokio::time::timeout(Duration::from_secs(12), async {
             let resp = client
                 .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
                 .header("Content-Type", "application/json")
@@ -349,13 +350,13 @@ async fn try_native_android_vr(
             Ok(Err(err)) => {
                 let retryable = is_transient_network_error(&err.to_string());
                 last_err = err;
-                if !retryable || attempt == 1 {
+                if !retryable || attempt == 2 {
                     return Err(last_err);
                 }
             }
             Err(_) => {
-                last_err = AppError::Internal("native player request timed out after 10s".into());
-                if attempt == 1 {
+                last_err = AppError::Internal("native player request timed out after 12s".into());
+                if attempt == 2 {
                     return Err(last_err);
                 }
             }
@@ -368,49 +369,8 @@ async fn try_native_android_vr(
         .as_array()
         .ok_or_else(|| AppError::NotFound("no adaptive formats".into()))?;
 
-    let target_max_kbps: u64 = match quality {
-        "normal" => 135,
-        "high" => 195,
-        _ => 1000,
-    };
-
-    let mut audio_formats: Vec<&Value> = formats
-        .iter()
-        .filter(|f| {
-            f["mimeType"]
-                .as_str()
-                .map(|m| m.starts_with("audio/"))
-                .unwrap_or(false)
-                && f["url"].as_str().map(|u| !u.is_empty()).unwrap_or(false)
-        })
-        .collect();
-
-    if audio_formats.is_empty() {
-        return Err(AppError::NotFound("no direct audio format url".into()));
-    }
-
-    audio_formats.sort_by_key(|f| {
-        let kbps = f["averageBitrate"]
-            .as_u64()
-            .or_else(|| f["bitrate"].as_u64())
-            .unwrap_or(0)
-            / 1000;
-        let under_cap = kbps <= target_max_kbps;
-        let opus_bonus = if f["mimeType"]
-            .as_str()
-            .unwrap_or("")
-            .contains("opus")
-        {
-            20
-        } else {
-            0
-        };
-        (under_cap, kbps + opus_bonus)
-    });
-
-    let chosen = *audio_formats
-        .last()
-        .ok_or_else(|| AppError::NotFound("no chosen audio format".into()))?;
+    let chosen = select_best_audio_format(formats, quality)
+        .ok_or_else(|| AppError::NotFound("no direct audio format url".into()))?;
 
     let url = chosen["url"]
         .as_str()
@@ -474,6 +434,7 @@ async fn resolve_via_ytdlp(
         "best_premium" => "bestaudio[format_id^=141][protocol=https]/bestaudio[format_id^=774][protocol=https]/bestaudio[abr>=220][protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
         "high" => "251[protocol=https]/140[protocol=https]/bestaudio[abr<=192][protocol=https]/bestaudio[protocol=https]",
         "normal" => "250[protocol=https]/139[protocol=https]/bestaudio[abr<=128][protocol=https]/bestaudio[protocol=https]",
+        "low" => "249[protocol=https]/250[protocol=https]/139[protocol=https]/bestaudio[abr<=75][protocol=https]/worstaudio[protocol=https]/bestaudio[protocol=https]",
         _ => "bestaudio[format_id^=141][protocol=https]/bestaudio[format_id^=774][protocol=https]/bestaudio[abr>=220][protocol=https]/251[protocol=https]/140[protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]",
     };
 
@@ -679,6 +640,50 @@ fn is_js_challenge_error(msg: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+pub(crate) fn select_best_audio_format<'a>(
+    formats: &'a [Value],
+    quality: &str,
+) -> Option<&'a Value> {
+    let target_max_kbps: u64 = match quality {
+        "low" => 75,
+        "normal" => 135,
+        "high" => 195,
+        _ => 1000,
+    };
+
+    let mut audio_formats: Vec<&Value> = formats
+        .iter()
+        .filter(|f| {
+            f["mimeType"]
+                .as_str()
+                .map(|m| m.starts_with("audio/"))
+                .unwrap_or(false)
+                && f["url"].as_str().map(|u| !u.is_empty()).unwrap_or(false)
+        })
+        .collect();
+
+    if audio_formats.is_empty() {
+        return None;
+    }
+
+    audio_formats.sort_by_key(|f| {
+        let kbps = f["averageBitrate"]
+            .as_u64()
+            .or_else(|| f["bitrate"].as_u64())
+            .unwrap_or(0)
+            / 1000;
+        let under_cap = kbps <= target_max_kbps;
+        let opus_bonus = if f["mimeType"].as_str().unwrap_or("").contains("opus") {
+            20
+        } else {
+            0
+        };
+        (under_cap, kbps + opus_bonus)
+    });
+
+    audio_formats.last().copied()
+}
+
 async fn run_ytdlp(
     video_id: &str,
     fmt: &str,
@@ -695,10 +700,25 @@ async fn run_ytdlp(
         url_prefix,
         timeout_secs,
         false,
+        false,
     )
     .await
     {
         Ok(info) => Ok(info),
+        Err(e) if is_transient_network_error(&e.to_string()) => {
+            // Immediately retry once with --force-ipv4 to bypass IPv6 blackholes.
+            run_ytdlp_inner(
+                video_id,
+                fmt,
+                cookie_path,
+                extractor_args,
+                url_prefix,
+                15,
+                false,
+                true,
+            )
+            .await
+        }
         Err(e)
             if matches!(detect_js_runtime(), Some("node" | "quickjs"))
                 && is_js_challenge_error(&e.to_string()) =>
@@ -711,6 +731,7 @@ async fn run_ytdlp(
                 url_prefix,
                 15,
                 true,
+                false,
             )
             .await
         }
@@ -726,6 +747,7 @@ async fn run_ytdlp_inner(
     url_prefix: &str,
     timeout_secs: u64,
     allow_remote_components: bool,
+    force_ipv4: bool,
 ) -> AppResult<StreamInfo> {
     let mut cmd = Command::new(crate::tools::ytdlp_binary());
     cmd.kill_on_drop(true);
@@ -743,6 +765,9 @@ async fn run_ytdlp_inner(
         "-f",
         fmt,
     ]);
+    if force_ipv4 {
+        cmd.arg("--force-ipv4");
+    }
 
     match detect_js_runtime() {
         Some(rt @ ("node" | "quickjs")) if allow_remote_components => {

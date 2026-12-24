@@ -474,7 +474,10 @@ async fn dispatch_media_request_inner(
                 }
             }
         }
-        return serve_remote_stream(app, &id, range_header.as_deref(), cors_origin).await;
+        let low_bw = parsed_url
+            .as_ref()
+            .is_some_and(|p| p.query_pairs().any(|(k, v)| k == "low_bw" && v == "1"));
+        return serve_remote_stream(app, &id, range_header.as_deref(), cors_origin, low_bw).await;
     }
 
     if kind == "cover" {
@@ -543,6 +546,7 @@ async fn serve_remote_stream(
     video_id: &str,
     range_header: Option<&str>,
     cors_origin: &'static str,
+    low_bw: bool,
 ) -> Response<Vec<u8>> {
     let Some(db) = app.try_state::<Database>() else {
         return json_error_with_origin(
@@ -563,6 +567,12 @@ async fn serve_remote_stream(
     };
     let account = db.get_ytm_account_status().unwrap_or_default();
     let expect_premium = expects_premium_stream(&settings, &account);
+    let effective_quality = if low_bw {
+        "low"
+    } else {
+        settings.ytm_audio_quality.as_str()
+    };
+    let effective_premium = if low_bw { false } else { expect_premium };
 
     // Pin active track so pre-warming never evicts the currently playing buffer.
     if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
@@ -572,7 +582,7 @@ async fn serve_remote_stream(
     // 0. Instant Spotify-style bounded disk cache hit (0 network, < 1ms)
     if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
         if let Some((audio_path, meta)) = disk_cache
-            .lookup(video_id, &settings.ytm_audio_quality, expect_premium)
+            .lookup(video_id, effective_quality, effective_premium)
             .await
         {
             return serve_file_with_range_inner(
@@ -601,7 +611,7 @@ async fn serve_remote_stream(
         );
     };
 
-    let buffer_key = format!("{video_id}:{}:{expect_premium}", settings.ytm_audio_quality);
+    let buffer_key = format!("{video_id}:{effective_quality}:{effective_premium}");
 
     // 1. Fast path: serve directly from progressive RAM buffer if requested start is buffered.
     if let Some(buf) = buffer_cache.get(&buffer_key).await {
@@ -641,6 +651,7 @@ async fn serve_remote_stream(
                             buffer_key.clone(),
                             Arc::clone(&buf),
                             None,
+                            low_bw,
                         );
                     }
                     return slice_resp;
@@ -694,6 +705,7 @@ async fn serve_remote_stream(
                                 buffer_key.clone(),
                                 Arc::clone(&buf),
                                 None,
+                                low_bw,
                             );
                         }
                         return Response::builder()
@@ -728,6 +740,7 @@ async fn serve_remote_stream(
                 buffer_key.clone(),
                 Arc::clone(&buf),
                 None,
+                low_bw,
             );
         }
 
@@ -768,7 +781,10 @@ async fn serve_remote_stream(
         return range_not_satisfiable_response(None, cors_origin);
     };
 
-    let mut info = match ytm.resolve_stream(video_id, &settings, &db).await {
+    let mut info = match ytm
+        .resolve_stream_with_quality(video_id, &settings, &db, low_bw.then_some("low"))
+        .await
+    {
         Ok(s) => s,
         Err(e) => {
             return json_error_with_origin(StatusCode::BAD_GATEWAY, e.to_string(), cors_origin)
@@ -856,7 +872,7 @@ async fn serve_remote_stream(
             } else {
                 false
             };
-            let disk_commit = if state.complete && settings.audio_cache_max_mb > 0 {
+            let disk_commit = if !low_bw && state.complete && settings.audio_cache_max_mb > 0 {
                 Some((state.data.clone(), state.mime.clone()))
             } else {
                 None
@@ -870,6 +886,7 @@ async fn serve_remote_stream(
                     buffer_key.clone(),
                     Arc::clone(&buf),
                     Some(info.clone()),
+                    low_bw,
                 );
             }
             if let Some((full_bytes, mime)) = disk_commit {
@@ -1048,10 +1065,11 @@ fn spawn_background_fill(
     buffer_key: String,
     buf: Arc<TrackBuffer>,
     initial_info: Option<StreamInfo>,
+    low_bw: bool,
 ) {
     tauri::async_runtime::spawn(async move {
         let result =
-            fill_remaining_buffer(&app, &video_id, &buffer_key, &buf, initial_info).await;
+            fill_remaining_buffer(&app, &video_id, &buffer_key, &buf, initial_info, low_bw).await;
         {
             let mut state = buf.inner.write().await;
             state.downloading = false;
@@ -1069,6 +1087,7 @@ async fn finalize_completed_buffer(
     info: &StreamInfo,
     settings: &AppSettings,
     expect_premium: bool,
+    commit_to_disk: bool,
 ) {
     let disk_commit = {
         let mut state = buf.inner.write().await;
@@ -1076,7 +1095,8 @@ async fn finalize_completed_buffer(
             state.total_size = Some(state.data.len() as u64);
         }
         state.complete = true;
-        if !buf.cancelled.load(Ordering::Relaxed) && settings.audio_cache_max_mb > 0 {
+        if commit_to_disk && !buf.cancelled.load(Ordering::Relaxed) && settings.audio_cache_max_mb > 0
+        {
             Some((state.data.clone(), state.mime.clone()))
         } else {
             None
@@ -1102,6 +1122,7 @@ async fn fill_remaining_buffer(
     buffer_key: &str,
     buf: &Arc<TrackBuffer>,
     initial_info: Option<StreamInfo>,
+    low_bw: bool,
 ) -> Result<(), String> {
     let db = app
         .try_state::<Database>()
@@ -1112,10 +1133,12 @@ async fn fill_remaining_buffer(
     let settings = db.get_settings().map_err(|e| e.to_string())?;
     let account = db.get_ytm_account_status().unwrap_or_default();
     let expect_premium = expects_premium_stream(&settings, &account);
+    let commit_to_disk = !low_bw;
+    let quality_override = low_bw.then_some("low");
     let mut info = match initial_info {
         Some(i) => i,
         None => ytm
-            .resolve_stream(video_id, &settings, &db)
+            .resolve_stream_with_quality(video_id, &settings, &db, quality_override)
             .await
             .map_err(|e| e.to_string())?,
     };
@@ -1157,7 +1180,7 @@ async fn fill_remaining_buffer(
 
         if let Some(total) = total_opt {
             if offset >= total {
-                finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
+                finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
                 return Ok(());
             }
         }
@@ -1217,7 +1240,10 @@ async fn fill_remaining_buffer(
                     }
                     if consecutive_failures % 3 == 0 {
                         ytm.invalidate_stream(video_id).await;
-                        if let Ok(fresh) = ytm.resolve_stream(video_id, &settings, &db).await {
+                        if let Ok(fresh) = ytm
+                            .resolve_stream_with_quality(video_id, &settings, &db, quality_override)
+                            .await
+                        {
                             let expected_mime = info.mime.split(';').next().unwrap_or("").trim();
                             let actual_mime = fresh.mime.split(';').next().unwrap_or("").trim();
                             if expected_mime.is_empty()
@@ -1235,7 +1261,7 @@ async fn fill_remaining_buffer(
         };
 
         if chunk.status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
+            finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
             return Ok(());
         }
         if let (Some(existing), Some(new_total)) = (total_opt, chunk.total_size) {
@@ -1252,7 +1278,7 @@ async fn fill_remaining_buffer(
         let bytes = chunk.bytes;
 
         if bytes.is_empty() {
-            finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
+            finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
             return Ok(());
         }
 
@@ -1281,7 +1307,7 @@ async fn fill_remaining_buffer(
             state.complete
         };
         if is_now_complete {
-            finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
+            finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
             return Ok(());
         }
         buf.notify.notify_waiters();
@@ -1830,6 +1856,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             buffer_key,
             Arc::clone(&buf),
             Some(info.clone()),
+            false,
         );
     } else if is_complete && settings.audio_cache_max_mb > 0 {
         commit_buffer_to_disk(

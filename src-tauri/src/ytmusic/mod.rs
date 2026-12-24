@@ -172,16 +172,30 @@ impl YtMusicService {
         settings: &AppSettings,
         db: &Database,
     ) -> AppResult<StreamInfo> {
+        self.resolve_stream_with_quality(video_id, settings, db, None)
+            .await
+    }
+
+    pub async fn resolve_stream_with_quality(
+        &self,
+        video_id: &str,
+        settings: &AppSettings,
+        db: &Database,
+        quality_override: Option<&str>,
+    ) -> AppResult<StreamInfo> {
         let cookies = db.get_ytm_cookies()?;
         let account = db.get_ytm_account_status()?;
-        let with_account =
-            settings.ytm_stream_with_account && account.signed_in && auth::is_signed_in_cookies(&cookies);
+        let effective_quality = quality_override.unwrap_or(&settings.ytm_audio_quality);
+        let with_account = effective_quality != "low"
+            && settings.ytm_stream_with_account
+            && account.signed_in
+            && auth::is_signed_in_cookies(&cookies);
         stream::resolve_stream(
             &self.client.http,
             &self.client.http_fresh,
             &self.stream_cache,
             video_id,
-            &settings.ytm_audio_quality,
+            effective_quality,
             &cookies,
             with_account,
         )
