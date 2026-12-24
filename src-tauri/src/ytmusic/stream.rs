@@ -1092,4 +1092,45 @@ mod tests {
         let chosen_best = select_best_audio_format(&formats, "best_premium").unwrap();
         assert_eq!(chosen_best["itag"].as_u64(), Some(141));
     }
+
+    #[test]
+    fn test_extract_loudness_db_parses_valid_and_rejects_out_of_range() {
+        let valid = json!({
+            "playerConfig": {
+                "audioConfig": {
+                    "loudnessDb": 3.25
+                }
+            }
+        });
+        assert_eq!(extract_loudness_db(&valid), Some(3.25));
+
+        let quiet = json!({
+            "playerConfig": {
+                "audioConfig": {
+                    "loudnessDb": -12.5
+                }
+            }
+        });
+        assert_eq!(extract_loudness_db(&quiet), Some(-12.5));
+
+        let too_loud = json!({
+            "playerConfig": {
+                "audioConfig": {
+                    "loudnessDb": 25.0
+                }
+            }
+        });
+        assert_eq!(extract_loudness_db(&too_loud), None);
+
+        let too_quiet = json!({
+            "playerConfig": {
+                "audioConfig": {
+                    "loudnessDb": -45.0
+                }
+            }
+        });
+        assert_eq!(extract_loudness_db(&too_quiet), None);
+
+        assert_eq!(extract_loudness_db(&json!({})), None);
+    }
 }

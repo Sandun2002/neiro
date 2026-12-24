@@ -542,3 +542,24 @@ pub struct ToolsUpdateResult {
     pub ffmpeg_version: Option<String>,
     pub ffmpeg_message: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_settings_deserializes_legacy_json_with_new_defaults() {
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("monoAudio");
+        obj.remove("gapless");
+        obj.remove("crossfadeSecs");
+        obj.remove("outputDeviceId");
+
+        let parsed: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert!(!parsed.mono_audio);
+        assert!(parsed.gapless);
+        assert_eq!(parsed.crossfade_secs, 0.0);
+        assert!(parsed.output_device_id.is_empty());
+    }
+}

@@ -494,4 +494,24 @@ mod tests {
 
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn test_cached_track_meta_deserializes_without_loudness_db() {
+        let legacy_json = r#"{
+            "videoId": "abc123def45",
+            "mime": "audio/webm",
+            "size": 123456,
+            "bitrateKbps": 160,
+            "codec": "opus",
+            "formatId": "251",
+            "isPremiumStream": false,
+            "resolvedForPremium": false,
+            "quality": "high",
+            "durationMs": 200000,
+            "lastAccessedMs": 1700000000000
+        }"#;
+        let meta: CachedTrackMeta = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(meta.video_id, "abc123def45");
+        assert_eq!(meta.loudness_db, None);
+    }
 }
