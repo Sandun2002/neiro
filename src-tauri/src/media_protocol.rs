@@ -18,9 +18,21 @@ use crate::models::{AppSettings, StreamInfo};
 use crate::ytmusic::YtMusicService;
 
 const ACTIVATION_WINDOW_MS: i64 = 4_500;
-const INITIAL_CHUNK_BYTES: u64 = 256 * 1024;
-const BG_CHUNK_BYTES: u64 = 512 * 1024;
+const INITIAL_CHUNK_BYTES: u64 = 64 * 1024;
+const MIN_BG_CHUNK_BYTES: u64 = 64 * 1024;
+const DEFAULT_BG_CHUNK_BYTES: u64 = 256 * 1024;
+const MAX_BG_CHUNK_BYTES: u64 = 512 * 1024;
 const MAX_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+
+fn next_adaptive_chunk_bytes(current: u64, elapsed_ms: u64, succeeded: bool) -> u64 {
+    if !succeeded || elapsed_ms > 4_000 {
+        (current / 2).max(MIN_BG_CHUNK_BYTES)
+    } else if elapsed_ms < 1_500 {
+        (current * 2).min(MAX_BG_CHUNK_BYTES)
+    } else {
+        current.clamp(MIN_BG_CHUNK_BYTES, MAX_BG_CHUNK_BYTES)
+    }
+}
 const MAX_CACHED_TRACKS: usize = 8;
 const MAX_RAM_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SEEK_CACHE_CHUNKS: usize = 4;
@@ -1123,6 +1135,9 @@ async fn fill_remaining_buffer(
         }
     }
 
+    let mut bg_chunk_bytes = DEFAULT_BG_CHUNK_BYTES;
+    let mut consecutive_failures: u32 = 0;
+
     loop {
         if buf.cancelled.load(Ordering::Relaxed) {
             return Ok(());
@@ -1148,10 +1163,14 @@ async fn fill_remaining_buffer(
         }
 
         let end = match total_opt {
-            Some(total) => offset.saturating_add(BG_CHUNK_BYTES - 1).min(total - 1),
-            None => offset.saturating_add(BG_CHUNK_BYTES - 1),
+            Some(total) => offset
+                .saturating_add(bg_chunk_bytes - 1)
+                .min(total - 1),
+            None => offset.saturating_add(bg_chunk_bytes - 1),
         };
+        let requested_len = end.saturating_sub(offset).saturating_add(1);
         let range = format!("bytes={offset}-{end}");
+        let t0 = tokio::time::Instant::now();
 
         let chunk = match fetch_range_bytes_resilient(
             &ytm,
@@ -1165,7 +1184,15 @@ async fn fill_remaining_buffer(
         )
         .await
         {
-            Ok(c) => c,
+            Ok(c) => {
+                consecutive_failures = 0;
+                bg_chunk_bytes = next_adaptive_chunk_bytes(
+                    bg_chunk_bytes,
+                    t0.elapsed().as_millis() as u64,
+                    true,
+                );
+                c
+            }
             Err(e) => {
                 if e == "cancelled" {
                     return Ok(());
@@ -1174,6 +1201,34 @@ async fn fill_remaining_buffer(
                     if let Some(cache) = app.try_state::<AudioBufferCache>() {
                         cache.remove(buffer_key).await;
                     }
+                    return Err(e);
+                }
+                bg_chunk_bytes = next_adaptive_chunk_bytes(
+                    bg_chunk_bytes,
+                    t0.elapsed().as_millis() as u64,
+                    false,
+                );
+                consecutive_failures += 1;
+                if consecutive_failures <= 12 {
+                    let delay_ms =
+                        (1_000u64 << (consecutive_failures - 1).min(4)).min(15_000);
+                    if sleep_cancelable(delay_ms, Some(&buf.cancelled)).await {
+                        return Ok(());
+                    }
+                    if consecutive_failures % 3 == 0 {
+                        ytm.invalidate_stream(video_id).await;
+                        if let Ok(fresh) = ytm.resolve_stream(video_id, &settings, &db).await {
+                            let expected_mime = info.mime.split(';').next().unwrap_or("").trim();
+                            let actual_mime = fresh.mime.split(';').next().unwrap_or("").trim();
+                            if expected_mime.is_empty()
+                                || actual_mime.is_empty()
+                                || expected_mime.eq_ignore_ascii_case(actual_mime)
+                            {
+                                info = fresh;
+                            }
+                        }
+                    }
+                    continue;
                 }
                 return Err(e);
             }
@@ -1218,7 +1273,7 @@ async fn fill_remaining_buffer(
                     if (state.data.len() as u64) >= t {
                         state.complete = true;
                     }
-                } else if (bytes.len() as u64) < BG_CHUNK_BYTES {
+                } else if (bytes.len() as u64) < requested_len {
                     state.total_size = Some(state.data.len() as u64);
                     state.complete = true;
                 }
@@ -1275,8 +1330,16 @@ async fn fetch_range_bytes_resilient(
     let mut last_err = String::from("upstream fetch failed");
     let mut attempt: u32 = 0;
     let mut max_allowed = max_attempts.max(1);
+    let bonus_ceiling = max_attempts.saturating_add(4);
     let mut refreshed_on_403 = false;
     let mut skip_next_backoff = false;
+
+    let parsed_orig = parse_requested_range(Some(range));
+    let mut acc: Vec<u8> = Vec::new();
+    let mut saved_ct: Option<String> = None;
+    let mut saved_total: Option<u64> = None;
+    let mut saved_status: Option<reqwest::StatusCode> = None;
+    let mut hit_eof_on_resume = false;
 
     while attempt < max_allowed {
         if is_cancelled(cancel_flag) {
@@ -1290,13 +1353,30 @@ async fn fetch_range_bytes_resilient(
         }
         skip_next_backoff = false;
 
+        let effective_range = if !acc.is_empty() {
+            if let Some((orig_start, orig_end_opt)) = parsed_orig {
+                let resume_start = orig_start.saturating_add(acc.len() as u64);
+                if orig_end_opt.is_some_and(|e| resume_start > e) {
+                    break;
+                }
+                match orig_end_opt {
+                    Some(e) => format!("bytes={resume_start}-{e}"),
+                    None => format!("bytes={resume_start}-"),
+                }
+            } else {
+                range.to_string()
+            }
+        } else {
+            range.to_string()
+        };
+
         let client = if attempt == 0 {
             &ytm.client.media_http
         } else {
             &ytm.client.media_http_fresh
         };
 
-        let mut req = client.get(&info.url).header("Range", range);
+        let mut req = client.get(&info.url).header("Range", &effective_range);
         for (k, v) in &info.headers {
             if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
                 req = req.header(k, v);
@@ -1306,6 +1386,13 @@ async fn fetch_range_bytes_resilient(
         let resp = match req.send().await {
             Ok(r) => r,
             Err(e) => {
+                if e.is_connect() || e.is_timeout() {
+                    if let Ok(u) = url::Url::parse(&info.url) {
+                        if let Some(h) = u.host_str() {
+                            ytm.client.dns.evict_host(h).await;
+                        }
+                    }
+                }
                 last_err = format!("upstream send failed: {e}");
                 attempt += 1;
                 continue;
@@ -1333,6 +1420,10 @@ async fn fetch_range_bytes_resilient(
         };
 
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            if !acc.is_empty() {
+                hit_eof_on_resume = true;
+                break;
+            }
             return Ok(FetchedChunk {
                 status,
                 content_type,
@@ -1381,44 +1472,137 @@ async fn fetch_range_bytes_resilient(
             continue;
         }
 
-        if is_retryable_media_status(status) {
+        if is_retryable_media_status(status) || !status.is_success() {
             last_err = format!("upstream returned HTTP {status}");
             attempt += 1;
             continue;
         }
 
-        if !status.is_success() {
-            last_err = format!("upstream returned HTTP {status}");
+        // If resuming a partial chunk and upstream ignores Range with 200 OK, restart cleanly.
+        if !acc.is_empty() && status == reqwest::StatusCode::OK {
+            acc.clear();
+            saved_status = None;
+            saved_ct = None;
+            saved_total = None;
+            last_err = "upstream returned 200 OK during range resume".into();
             attempt += 1;
             continue;
         }
 
-        let bytes = match resp.bytes().await {
-            Ok(b) => b.to_vec(),
-            Err(e) => {
-                last_err = format!("upstream body failed: {e}");
-                attempt += 1;
-                continue;
+        if saved_status.is_none() {
+            saved_status = Some(status);
+        }
+        if saved_ct.is_none() {
+            saved_ct = Some(content_type.clone());
+        }
+        if saved_total.is_none() {
+            saved_total = total_size;
+        }
+
+        let mut resp = resp;
+        let mut body_err: Option<String> = None;
+        let mut received_this_attempt: usize = 0;
+        while let Some(part_res) = resp.chunk().await.transpose() {
+            if is_cancelled(cancel_flag) {
+                return Err("cancelled".into());
             }
-        };
+            match part_res {
+                Ok(part) => {
+                    if !part.is_empty() {
+                        received_this_attempt += part.len();
+                        acc.extend_from_slice(&part);
+                    }
+                }
+                Err(e) => {
+                    body_err = Some(format!("upstream body failed: {e}"));
+                    break;
+                }
+            }
+        }
 
-        if bytes.is_empty() || !is_valid_audio_payload(&content_type, &bytes) {
+        if let Some(err) = body_err {
+            last_err = err;
+            if received_this_attempt > 0
+                && attempt + 1 >= max_allowed
+                && max_allowed < bonus_ceiling
+            {
+                max_allowed += 1;
+            }
+            skip_next_backoff = false;
+            attempt += 1;
+            continue;
+        }
+
+        let ct = saved_ct.clone().unwrap_or(content_type);
+        if acc.is_empty() || !is_valid_audio_payload(&ct, &acc) {
             last_err = format!(
                 "invalid upstream audio payload (status {}, type {})",
                 status.as_u16(),
-                content_type
+                ct
             );
+            acc.clear();
+            saved_status = None;
+            saved_ct = None;
+            saved_total = None;
             attempt += 1;
             continue;
         }
 
+        let final_status = saved_status.unwrap_or(status);
+        let final_total = saved_total.or(total_size);
+        let final_content_range = if final_status == reqwest::StatusCode::PARTIAL_CONTENT {
+            parsed_orig.map(|(orig_start, _)| {
+                let total_str = final_total
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "*".to_string());
+                format!(
+                    "bytes {orig_start}-{}/{total_str}",
+                    orig_start.saturating_add(acc.len() as u64).saturating_sub(1)
+                )
+            })
+        } else {
+            None
+        };
+
         return Ok(FetchedChunk {
-            status,
-            content_type,
-            content_range,
-            total_size,
-            bytes,
+            status: final_status,
+            content_type: ct,
+            content_range: final_content_range,
+            total_size: final_total,
+            bytes: acc,
         });
+    }
+
+    if !acc.is_empty() {
+        let ct = saved_ct.unwrap_or_else(|| info.mime.clone());
+        let final_status = saved_status.unwrap_or(reqwest::StatusCode::PARTIAL_CONTENT);
+        let final_content_range = if final_status == reqwest::StatusCode::PARTIAL_CONTENT {
+            parsed_orig.map(|(orig_start, _)| {
+                let total_str = saved_total
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "*".to_string());
+                format!(
+                    "bytes {orig_start}-{}/{total_str}",
+                    orig_start.saturating_add(acc.len() as u64).saturating_sub(1)
+                )
+            })
+        } else {
+            None
+        };
+        if is_valid_audio_payload(&ct, &acc)
+            && (hit_eof_on_resume
+                || parsed_orig.is_some_and(|(orig_start, orig_end_opt)| {
+                    orig_end_opt.is_some_and(|e| orig_start.saturating_add(acc.len() as u64) > e)
+                }))
+        {
+            return Ok(FetchedChunk {
+                status: final_status,
+                content_type: ct,
+                content_range: final_content_range,
+                total_size: saved_total,
+                bytes: acc,
+            });
+        }
     }
 
     Err(last_err)
