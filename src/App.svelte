@@ -247,13 +247,23 @@
       playerStore.saveQueueNow();
       void appStore.flushPendingSettings();
     };
+    const onOnline = () => {
+      playerStore.handleNetworkOnline();
+    };
+    const onOffline = () => {
+      playerStore.handleNetworkOffline();
+    };
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       disposed = true;
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
       unlisten?.();
       unlistenLocal?.();
       unlistenDownloads?.();

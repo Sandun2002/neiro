@@ -6,8 +6,12 @@ import { appStore } from "./app.svelte";
 import { libraryStore } from "./library.svelte";
 
 export type RepeatMode = "off" | "all" | "one";
+export type ConnectionState = "idle" | "reconnecting" | "error";
 
 const TARGET_LUFS = -14.0;
+const MAX_AUTO_RETRIES = 4;
+const RECOVERY_BACKOFF_MS = [600, 1500, 3000, 6000];
+const INITIAL_LOAD_BACKOFF_MS = [800, 2000];
 const CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 function generateCpn(): string {
@@ -32,6 +36,9 @@ class PlayerStore {
   activeStream = $state<StreamMeta | null>(null);
   currentTime = $state(0);
   duration = $state(0);
+  bufferedTime = $state(0);
+  connectionState = $state<ConnectionState>("idle");
+  lastErrorMessage = $state<string | null>(null);
   shuffle = $state(false);
   repeat = $state<RepeatMode>("off");
 
@@ -44,6 +51,9 @@ class PlayerStore {
   private playSeq = 0;
   private recordedTrackSeq = -1;
   private autoRetryCount = 0;
+  private recoveryStartTime = 0;
+  private pendingSeekSecs: number | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private pauseRequestedDuringLoad = false;
   private loadedTrackId: string | null = null;
   private trackCpn = "";
@@ -57,6 +67,13 @@ class PlayerStore {
     this.engine.onTimeUpdate = ({ currentTime, duration }) => {
       this.currentTime = currentTime;
       if (duration > 0) this.duration = duration;
+      if (
+        this.isPlaying &&
+        this.autoRetryCount > 0 &&
+        currentTime - this.recoveryStartTime >= 2
+      ) {
+        this.autoRetryCount = 0;
+      }
       this.syncMediaPositionState();
       this.sampleLoudnessTick();
       this.reportYtmProgressTick();
@@ -64,8 +81,16 @@ class PlayerStore {
         this.saveQueueNow();
       }
     };
+    this.engine.onProgress = (bufferedEndSecs) => {
+      this.bufferedTime = bufferedEndSecs;
+    };
     this.engine.onStateChange = (playing) => {
       this.isPlaying = playing;
+      if (playing) {
+        this.connectionState = "idle";
+        this.lastErrorMessage = null;
+        this.recoveryStartTime = this.currentTime;
+      }
       this.syncMediaSessionPlayback();
       this.syncPresence();
       if (!playing && this.queueRestored && this.queue.length > 0) {
@@ -75,42 +100,164 @@ class PlayerStore {
     this.engine.onBuffering = (buffering) => {
       this.isBuffering = buffering;
     };
+    this.engine.onStalled = () => {
+      this.scheduleRecovery("Connection stalled");
+    };
     this.engine.onEnded = () => {
+      this.clearRetryTimer();
       void this.next(true);
     };
     this.engine.onError = (message) => {
-      // During initial loadAndPlay(), playTrack()'s catch block handles reporting once.
+      // During initial loadAndPlay(), playTrack() / runRecoveryAttempt() handles reporting once.
       if (this.loadingTrackId !== null) return;
-
-      const track = this.currentTrack;
-      if (track && !track.isLocal && this.autoRetryCount < 1) {
-        this.autoRetryCount += 1;
-        const resumeAt = this.currentTime;
-        const baseUrl = this.activeStream?.streamUrl;
-        const seq = this.playSeq;
-        void (async () => {
-          try {
-            if (baseUrl) {
-              const retryUrl = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}retry=${Date.now()}`;
-              await this.engine.loadAndPlay(retryUrl, resumeAt);
-              if (seq !== this.playSeq) return;
-              this.loadedTrackId = track.id;
-              return;
-            }
-            await this.playTrack(track, undefined, resumeAt);
-          } catch {
-            if (seq === this.playSeq) {
-              appStore.toast(`Playback error: ${message}`, "warning");
-            }
-          }
-        })();
-        return;
-      }
-
-      appStore.toast(`Playback error: ${message}`, "warning");
+      this.scheduleRecovery(message);
     };
 
     this.registerMediaSessionHandlers();
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private scheduleRecovery(reason: string): void {
+    const track = this.currentTrack;
+    if (!track || track.isLocal) {
+      this.connectionState = "error";
+      this.lastErrorMessage = reason;
+      appStore.toast(`Playback error: ${reason}`, "warning");
+      return;
+    }
+    if (this.retryTimer !== null) return;
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      this.connectionState = "reconnecting";
+      this.lastErrorMessage = "Waiting for internet connection...";
+      return;
+    }
+
+    if (this.autoRetryCount >= MAX_AUTO_RETRIES) {
+      this.connectionState = "error";
+      this.lastErrorMessage = reason;
+      appStore.toast("Playback paused — connection lost. Click Play to retry.", "warning");
+      return;
+    }
+
+    const attempt = this.autoRetryCount + 1;
+    this.autoRetryCount = attempt;
+    const delayMs = RECOVERY_BACKOFF_MS[attempt - 1] ?? 6000;
+    const seq = this.playSeq;
+    const resumeAt = this.pendingSeekSecs ?? this.currentTime;
+    this.connectionState = "reconnecting";
+    this.lastErrorMessage = reason;
+
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.runRecoveryAttempt(track, attempt, resumeAt, seq, reason);
+    }, delayMs);
+  }
+
+  private async runRecoveryAttempt(
+    track: Track,
+    attempt: number,
+    resumeAt: number,
+    seq: number,
+    reason: string
+  ): Promise<void> {
+    if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      this.autoRetryCount = Math.max(0, attempt - 1);
+      this.connectionState = "reconnecting";
+      this.lastErrorMessage = "Waiting for internet connection...";
+      return;
+    }
+
+    this.pauseRequestedDuringLoad = false;
+    this.loadingTrackId = track.id;
+    let shouldRetry = false;
+    let nextReason = reason;
+
+    try {
+      const baseUrl = this.activeStream?.streamUrl;
+      if (attempt <= 2 && baseUrl) {
+        const softUrl = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}retry=${Date.now()}`;
+        await this.engine.loadAndPlay(softUrl, resumeAt);
+      } else if (attempt === 3 && baseUrl) {
+        const hardUrl = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}hard_retry=${Date.now()}`;
+        await this.engine.loadAndPlay(hardUrl, resumeAt);
+      } else {
+        const meta = await api.resolveStream(track.providerId);
+        if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+        this.activeStream = meta;
+        if (meta.durationMs && this.duration <= 0) {
+          this.duration = meta.durationMs / 1000;
+        }
+        await this.engine.loadAndPlay(meta.streamUrl, resumeAt);
+      }
+
+      if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+      this.loadedTrackId = track.id;
+      this.recoveryStartTime = resumeAt;
+      this.connectionState = "idle";
+      this.lastErrorMessage = null;
+
+      if (this.pendingSeekSecs !== null) {
+        const target = this.pendingSeekSecs;
+        this.pendingSeekSecs = null;
+        this.engine.seek(target);
+      }
+
+      if (this.pauseRequestedDuringLoad) {
+        this.pauseRequestedDuringLoad = false;
+        this.engine.pause();
+        this.isPlaying = false;
+        this.syncMediaSessionPlayback();
+        this.syncPresence();
+      }
+    } catch (err) {
+      if (seq === this.playSeq && this.currentTrack?.id === track.id && !this.pauseRequestedDuringLoad) {
+        nextReason = String(err) || reason;
+        shouldRetry = true;
+      }
+    } finally {
+      if (seq === this.playSeq && this.loadingTrackId === track.id) {
+        this.loadingTrackId = null;
+      }
+    }
+
+    if (shouldRetry && seq === this.playSeq && this.currentTrack?.id === track.id) {
+      this.scheduleRecovery(nextReason);
+    }
+  }
+
+  handleNetworkOnline(): void {
+    const track = this.currentTrack;
+    if (
+      !track ||
+      track.isLocal ||
+      (this.connectionState !== "reconnecting" && this.connectionState !== "error")
+    ) {
+      return;
+    }
+    this.clearRetryTimer();
+    this.autoRetryCount = 0;
+    if (this.loadingTrackId !== track.id) {
+      const resumeAt = this.pendingSeekSecs ?? this.currentTime;
+      void this.runRecoveryAttempt(track, 1, resumeAt, this.playSeq, "Network reconnected");
+    }
+  }
+
+  handleNetworkOffline(): void {
+    const track = this.currentTrack;
+    if (!track || track.isLocal || !this.isPlaying) return;
+    const fullyBuffered = this.duration > 0 && this.bufferedTime >= this.duration - 1;
+    if (!fullyBuffered) {
+      this.connectionState = "reconnecting";
+      this.lastErrorMessage = "Waiting for internet connection...";
+    }
   }
 
   private registerMediaSessionHandlers(): void {
@@ -127,6 +274,8 @@ class PlayerStore {
         }
       });
       ms.setActionHandler("pause", () => {
+        this.clearRetryTimer();
+        this.connectionState = "idle";
         if (this.loadingTrackId && this.loadingTrackId === this.currentTrack?.id) {
           this.pauseRequestedDuringLoad = true;
           return;
@@ -347,6 +496,11 @@ class PlayerStore {
   ): Promise<void> {
     this.finalizeCurrentTrackPlay(false);
 
+    this.clearRetryTimer();
+    this.bufferedTime = 0;
+    this.connectionState = "idle";
+    this.lastErrorMessage = null;
+    this.pendingSeekSecs = null;
     this.engine.pause();
     this.isPlaying = false;
     this.pauseRequestedDuringLoad = false;
@@ -426,6 +580,11 @@ class PlayerStore {
         await this.engine.loadAndPlay(localUrl, startAtSecs);
         if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
         this.loadedTrackId = track.id;
+        if (this.pendingSeekSecs !== null) {
+          const target = this.pendingSeekSecs;
+          this.pendingSeekSecs = null;
+          this.engine.seek(target);
+        }
         if (this.pauseRequestedDuringLoad) {
           this.pauseRequestedDuringLoad = false;
           this.engine.pause();
@@ -437,6 +596,8 @@ class PlayerStore {
         this.warmUpcomingTrack();
       } catch (err) {
         if (seq === this.playSeq && this.currentTrack?.id === track.id) {
+          this.connectionState = "error";
+          this.lastErrorMessage = String(err);
           appStore.toast(`Playback error: ${String(err)}`, "warning");
         }
       } finally {
@@ -449,22 +610,75 @@ class PlayerStore {
 
     this.loadingTrackId = track.id;
     try {
-      const meta = await api.resolveStream(track.providerId);
-      if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
-      this.activeStream = meta;
-      if (meta.durationMs && this.duration <= 0) {
-        this.duration = meta.durationMs / 1000;
+      let lastErr: unknown = null;
+      let loaded = false;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) {
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            this.connectionState = "reconnecting";
+            this.lastErrorMessage = "Waiting for internet connection...";
+            return;
+          }
+          this.connectionState = "reconnecting";
+          const delayMs = INITIAL_LOAD_BACKOFF_MS[attempt - 1] ?? 2000;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          if (
+            seq !== this.playSeq ||
+            this.currentTrack?.id !== track.id ||
+            this.pauseRequestedDuringLoad
+          ) {
+            return;
+          }
+        }
+
+        try {
+          const meta = await api.resolveStream(track.providerId);
+          if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+          this.activeStream = meta;
+          if (meta.durationMs && this.duration <= 0) {
+            this.duration = meta.durationMs / 1000;
+          }
+          if (this.pauseRequestedDuringLoad) {
+            this.pauseRequestedDuringLoad = false;
+            this.isPlaying = false;
+            this.connectionState = "idle";
+            this.syncMediaSessionPlayback();
+            this.syncPresence();
+            return;
+          }
+          const targetStart = this.pendingSeekSecs ?? startAtSecs;
+          this.pendingSeekSecs = null;
+          await this.engine.loadAndPlay(meta.streamUrl, targetStart);
+          if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+          this.loadedTrackId = track.id;
+          this.connectionState = "idle";
+          this.lastErrorMessage = null;
+          if (this.pendingSeekSecs !== null) {
+            const lateSeek = this.pendingSeekSecs;
+            this.pendingSeekSecs = null;
+            this.engine.seek(lateSeek);
+          }
+          loaded = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+          if (this.pauseRequestedDuringLoad) {
+            this.pauseRequestedDuringLoad = false;
+            this.isPlaying = false;
+            this.connectionState = "idle";
+            this.syncMediaSessionPlayback();
+            this.syncPresence();
+            return;
+          }
+        }
       }
-      if (this.pauseRequestedDuringLoad) {
-        this.pauseRequestedDuringLoad = false;
-        this.isPlaying = false;
-        this.syncMediaSessionPlayback();
-        this.syncPresence();
-        return;
+
+      if (!loaded) {
+        throw lastErr ?? new Error("Unable to load audio stream");
       }
-      await this.engine.loadAndPlay(meta.streamUrl, startAtSecs);
-      if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
-      this.loadedTrackId = track.id;
+
       if (this.pauseRequestedDuringLoad) {
         this.pauseRequestedDuringLoad = false;
         this.engine.pause();
@@ -481,6 +695,8 @@ class PlayerStore {
       }
     } catch (err) {
       if (seq === this.playSeq && this.currentTrack?.id === track.id) {
+        this.connectionState = "error";
+        this.lastErrorMessage = String(err);
         appStore.toast(`Stream error: ${String(err)}`, "warning");
       }
     } finally {
@@ -527,12 +743,19 @@ class PlayerStore {
     const track = this.currentTrack;
     if (!track) return;
     if (this.isPlaying) {
+      this.clearRetryTimer();
+      this.connectionState = "idle";
       this.engine.pause();
       return;
     }
     if (this.loadingTrackId && this.loadingTrackId === track.id) {
       this.pauseRequestedDuringLoad = !this.pauseRequestedDuringLoad;
       return;
+    }
+
+    if (this.connectionState === "error" || this.connectionState === "reconnecting") {
+      this.clearRetryTimer();
+      this.autoRetryCount = 0;
     }
 
     if (
@@ -654,7 +877,11 @@ class PlayerStore {
       this.reportedStart = false;
       this.reportedWatchtime = false;
       this.seek(0);
-      await this.engine.play().catch(() => {});
+      try {
+        await this.engine.play();
+      } catch {
+        await this.playTrack(this.currentTrack, undefined, 0, this.queueIndex);
+      }
       return;
     }
 
@@ -713,7 +940,11 @@ class PlayerStore {
   async prev(): Promise<void> {
     if (this.queue.length === 0) return;
     if (this.currentTime > 3) {
+      const shouldResume = this.isPlaying;
       this.seek(0);
+      if (shouldResume && this.engine.paused) {
+        void this.engine.play().catch(() => {});
+      }
       return;
     }
     const prevIdx =
@@ -728,7 +959,23 @@ class PlayerStore {
 
   seek(seconds: number): void {
     this.currentTime = seconds;
-    this.engine.seek(seconds);
+    if (this.loadingTrackId === this.currentTrack?.id) {
+      this.pendingSeekSecs = seconds;
+      this.syncMediaPositionState();
+      this.syncPresence();
+      this.scheduleQueueSave();
+      return;
+    }
+    const applied = this.engine.seek(seconds);
+    if (!applied && this.currentTrack) {
+      void this.playTrack(this.currentTrack, undefined, seconds, this.queueIndex);
+      return;
+    }
+    if (applied && this.connectionState === "error") {
+      this.connectionState = "idle";
+      this.lastErrorMessage = null;
+      void this.engine.play().catch(() => {});
+    }
     this.syncMediaPositionState();
     this.syncPresence();
     this.scheduleQueueSave();
