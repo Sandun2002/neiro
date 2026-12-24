@@ -21,75 +21,196 @@ const ACTIVATION_WINDOW_MS: i64 = 4_500;
 const INITIAL_CHUNK_BYTES: u64 = 256 * 1024;
 const BG_CHUNK_BYTES: u64 = 512 * 1024;
 const MAX_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_CACHED_TRACKS: usize = 4;
+const MAX_CACHED_TRACKS: usize = 8;
+const MAX_RAM_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SEEK_CACHE_CHUNKS: usize = 4;
+const MAX_SEEK_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const SHORT_SEEK_WAIT_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+const SHORT_SEEK_WAIT_DEADLINE_MS: u64 = 15_000;
+const MEDIA_CACHE_CONTROL: &str = "private, max-age=3600";
+
+pub struct SeekCacheEntry {
+    pub content_type: String,
+    pub total_size: Option<u64>,
+    pub bytes: Vec<u8>,
+}
 
 pub struct TrackBufferState {
+    pub video_id: String,
     pub data: Vec<u8>,
     pub total_size: Option<u64>,
     pub mime: String,
     pub complete: bool,
     pub failed: bool,
     pub downloading: bool,
+    pub seek_cache: HashMap<u64, SeekCacheEntry>,
+    pub seek_cache_order: VecDeque<u64>,
+}
+
+impl TrackBufferState {
+    fn insert_seek_chunk(
+        &mut self,
+        offset: u64,
+        content_type: String,
+        total_size: Option<u64>,
+        bytes: Vec<u8>,
+    ) {
+        if bytes.is_empty() || bytes.len() > MAX_SEEK_CACHE_BYTES {
+            return;
+        }
+        self.seek_cache.insert(
+            offset,
+            SeekCacheEntry {
+                content_type,
+                total_size,
+                bytes,
+            },
+        );
+        self.seek_cache_order.retain(|&k| k != offset);
+        self.seek_cache_order.push_back(offset);
+
+        while self.seek_cache.len() > MAX_SEEK_CACHE_CHUNKS
+            || self
+                .seek_cache
+                .values()
+                .map(|e| e.bytes.len())
+                .sum::<usize>()
+                > MAX_SEEK_CACHE_BYTES
+        {
+            if let Some(oldest) = self.seek_cache_order.pop_front() {
+                self.seek_cache.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
 }
 
 pub struct TrackBuffer {
     pub inner: RwLock<TrackBufferState>,
+    pub init_lock: tokio::sync::Mutex<()>,
     pub notify: Notify,
     pub cancelled: AtomicBool,
 }
 
 impl TrackBuffer {
-    fn new(mime: String) -> Self {
+    fn new(video_id: String, mime: String) -> Self {
         Self {
             inner: RwLock::new(TrackBufferState {
+                video_id,
                 data: Vec::new(),
                 total_size: None,
                 mime,
                 complete: false,
                 failed: false,
                 downloading: false,
+                seek_cache: HashMap::new(),
+                seek_cache_order: VecDeque::new(),
             }),
+            init_lock: tokio::sync::Mutex::new(()),
             notify: Notify::new(),
             cancelled: AtomicBool::new(false),
         }
     }
 }
 
+fn key_matches_video(key: &str, video_id: &str) -> bool {
+    key == video_id
+        || key
+            .strip_prefix(video_id)
+            .is_some_and(|rest| rest.starts_with(':'))
+}
+
+fn video_id_from_key(key: &str) -> &str {
+    key.split_once(':').map(|(id, _)| id).unwrap_or(key)
+}
+
+fn make_etag(id: &str, total_size: Option<u64>) -> String {
+    format!("\"neiro-{id}-{}\"", total_size.unwrap_or(0))
+}
+
 #[derive(Default)]
 pub struct AudioBufferCache {
     entries: RwLock<(HashMap<String, Arc<TrackBuffer>>, VecDeque<String>)>,
+    pinned_video_id: RwLock<Option<String>>,
     retry_tokens: RwLock<HashMap<String, String>>,
 }
 
 impl AudioBufferCache {
+    pub async fn pin_video(&self, video_id: &str) {
+        let mut guard = self.pinned_video_id.write().await;
+        *guard = Some(video_id.to_string());
+    }
+
     pub async fn get_or_create(&self, key: &str, mime: &str) -> Arc<TrackBuffer> {
         {
-            let guard = self.entries.read().await;
-            if let Some(buf) = guard.0.get(key) {
-                return Arc::clone(buf);
+            let mut guard = self.entries.write().await;
+            if let Some(buf) = guard.0.get(key).map(Arc::clone) {
+                if guard.1.back().map(String::as_str) != Some(key) {
+                    guard.1.retain(|k| k != key);
+                    guard.1.push_back(key.to_string());
+                }
+                return buf;
             }
-        }
-        let mut guard = self.entries.write().await;
-        if let Some(buf) = guard.0.get(key) {
-            return Arc::clone(buf);
-        }
-        while guard.1.len() >= MAX_CACHED_TRACKS {
-            if let Some(oldest) = guard.1.pop_front() {
-                if let Some(evicted) = guard.0.remove(&oldest) {
-                    evicted.cancelled.store(true, Ordering::Relaxed);
-                    evicted.notify.notify_waiters();
+            let pinned = self.pinned_video_id.read().await.clone();
+            while guard.1.len() >= MAX_CACHED_TRACKS {
+                let evict_idx = guard.1.iter().position(|k| {
+                    pinned
+                        .as_deref()
+                        .map(|p| !key_matches_video(k, p))
+                        .unwrap_or(true)
+                });
+                let Some(idx) = evict_idx else {
+                    // Do not evict the currently pinned active track.
+                    break;
+                };
+                if let Some(oldest) = guard.1.remove(idx) {
+                    if let Some(evicted) = guard.0.remove(&oldest) {
+                        evicted.cancelled.store(true, Ordering::Relaxed);
+                        evicted.notify.notify_waiters();
+                    }
                 }
             }
+            let vid = video_id_from_key(key).to_string();
+            let buf = Arc::new(TrackBuffer::new(vid, mime.to_string()));
+            guard.0.insert(key.to_string(), Arc::clone(&buf));
+            guard.1.push_back(key.to_string());
+            buf
         }
-        let buf = Arc::new(TrackBuffer::new(mime.to_string()));
-        guard.0.insert(key.to_string(), Arc::clone(&buf));
-        guard.1.push_back(key.to_string());
-        buf
     }
 
     pub async fn get(&self, key: &str) -> Option<Arc<TrackBuffer>> {
+        {
+            let guard = self.entries.read().await;
+            if !guard.0.contains_key(key) {
+                return None;
+            }
+            if guard.1.back().map(String::as_str) == Some(key) {
+                return guard.0.get(key).map(Arc::clone);
+            }
+        }
+        let mut guard = self.entries.write().await;
+        let buf = guard.0.get(key).map(Arc::clone)?;
+        if guard.1.back().map(String::as_str) != Some(key) {
+            guard.1.retain(|k| k != key);
+            guard.1.push_back(key.to_string());
+        }
+        Some(buf)
+    }
+
+    pub async fn reset_failed_for_video(&self, video_id: &str) -> bool {
         let guard = self.entries.read().await;
-        guard.0.get(key).map(Arc::clone)
+        let mut has_incomplete = false;
+        for (k, buf) in &guard.0 {
+            if key_matches_video(k, video_id) {
+                let mut state = buf.inner.write().await;
+                if !state.complete {
+                    has_incomplete = true;
+                    state.failed = false;
+                }
+            }
+        }
+        has_incomplete
     }
 
     pub async fn remove(&self, key: &str) {
@@ -102,12 +223,11 @@ impl AudioBufferCache {
     }
 
     pub async fn remove_video(&self, video_id: &str) {
-        let prefix = format!("{video_id}:");
         let mut guard = self.entries.write().await;
         let keys: Vec<String> = guard
             .0
             .keys()
-            .filter(|k| *k == video_id || k.starts_with(&prefix))
+            .filter(|k| key_matches_video(k, video_id))
             .cloned()
             .collect();
         for key in &keys {
@@ -116,7 +236,7 @@ impl AudioBufferCache {
                 removed.notify.notify_waiters();
             }
         }
-        guard.1.retain(|k| k != video_id && !k.starts_with(&prefix));
+        guard.1.retain(|k| !key_matches_video(k, video_id));
     }
 
     pub async fn claim_retry_token(&self, video_id: &str, token: &str) -> bool {
@@ -285,34 +405,57 @@ async fn dispatch_media_request_inner(
                 )
             }
         };
-        return serve_file_with_range(&path, range_header.as_deref(), cors_origin).await;
+        return serve_file_with_range(&path, Some(&id), range_header.as_deref(), cors_origin).await;
     }
 
     if kind == "stream" {
-        let retry_token = url::Url::parse(&uri).ok().and_then(|p| {
+        let parsed_url = url::Url::parse(&uri).ok();
+        let hard_retry_token = parsed_url.as_ref().and_then(|p| {
+            p.query_pairs()
+                .find(|(k, _)| k == "hard_retry")
+                .map(|(_, v)| v.into_owned())
+                .filter(|v| !v.is_empty())
+        });
+        let soft_retry_token = parsed_url.as_ref().and_then(|p| {
             p.query_pairs()
                 .find(|(k, _)| k == "retry")
                 .map(|(_, v)| v.into_owned())
                 .filter(|v| !v.is_empty())
         });
-        if let Some(tok) = retry_token {
-            let req_start = match range_header.as_deref() {
-                None => Some(0),
-                Some(h) => parse_requested_range(Some(h)).map(|(s, _)| s),
+
+        if let Some(tok) = hard_retry_token {
+            let scoped_tok = format!("hard:{tok}");
+            let should_invalidate = if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                cache.claim_retry_token(&id, &scoped_tok).await
+            } else {
+                true
             };
-            if req_start == Some(0) {
-                let should_invalidate = if let Some(cache) = app.try_state::<AudioBufferCache>() {
-                    cache.claim_retry_token(&id, &tok).await
+            if should_invalidate {
+                if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                    cache.remove_video(&id).await;
+                }
+                if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
+                    disk_cache.remove(&id).await;
+                }
+                if let Some(ytm) = app.try_state::<YtMusicService>() {
+                    ytm.invalidate_stream(&id).await;
+                }
+            }
+        } else if let Some(tok) = soft_retry_token {
+            // Soft retry preserves DiskAudioCache and completed RAM buffers.
+            let scoped_tok = format!("soft:{tok}");
+            let should_process = if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                cache.claim_retry_token(&id, &scoped_tok).await
+            } else {
+                true
+            };
+            if should_process {
+                let has_incomplete = if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                    cache.reset_failed_for_video(&id).await
                 } else {
                     true
                 };
-                if should_invalidate {
-                    if let Some(cache) = app.try_state::<AudioBufferCache>() {
-                        cache.remove_video(&id).await;
-                    }
-                    if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
-                        disk_cache.remove(&id).await;
-                    }
+                if has_incomplete {
                     if let Some(ytm) = app.try_state::<YtMusicService>() {
                         ytm.invalidate_stream(&id).await;
                     }
@@ -409,6 +552,11 @@ async fn serve_remote_stream(
     let account = db.get_ytm_account_status().unwrap_or_default();
     let expect_premium = expects_premium_stream(&settings, &account);
 
+    // Pin active track so pre-warming never evicts the currently playing buffer.
+    if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
+        buffer_cache.pin_video(video_id).await;
+    }
+
     // 0. Instant Spotify-style bounded disk cache hit (0 network, < 1ms)
     if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
         if let Some((audio_path, meta)) = disk_cache
@@ -418,6 +566,7 @@ async fn serve_remote_stream(
             return serve_file_with_range_inner(
                 &audio_path,
                 Some(&meta.mime),
+                Some(video_id),
                 range_header,
                 cors_origin,
             )
@@ -488,10 +637,72 @@ async fn serve_remote_stream(
                     state.failed = false;
                     state.downloading = true;
                     need_bg = true;
-                    wait_for_bg = true;
-                } else if state.downloading && req_start <= buffered_len.saturating_add(1024 * 1024)
+                    wait_for_bg = req_start <= buffered_len.saturating_add(SHORT_SEEK_WAIT_WINDOW_BYTES);
+                } else if state.downloading
+                    && req_start <= buffered_len.saturating_add(SHORT_SEEK_WAIT_WINDOW_BYTES)
                 {
                     wait_for_bg = true;
+                } else if !state.complete
+                    && !state.downloading
+                    && !state.failed
+                    && buffered_len > 0
+                    && state.total_size.is_none_or(|t| t <= MAX_RAM_BUFFER_BYTES)
+                {
+                    state.downloading = true;
+                    need_bg = true;
+                }
+
+                // Serve repeated far-ahead seeks directly from per-track seek cache.
+                if !wait_for_bg && !state.complete && buffered_len <= req_start {
+                    if let Some((&offset, entry)) = state.seek_cache.iter().find(|(&off, e)| {
+                        req_start >= off && req_start < off.saturating_add(e.bytes.len() as u64)
+                    }) {
+                        let rel_start = (req_start - offset) as usize;
+                        let available_end = offset + entry.bytes.len() as u64 - 1;
+                        let end = match req_end_opt {
+                            Some(e) => e
+                                .min(available_end)
+                                .min(req_start.saturating_add(MAX_CHUNK_BYTES - 1)),
+                            None => available_end
+                                .min(req_start.saturating_add(MAX_CHUNK_BYTES - 1)),
+                        };
+                        let rel_end = (end - offset) as usize;
+                        let slice = entry.bytes[rel_start..=rel_end].to_vec();
+                        let total = entry.total_size.or(state.total_size);
+                        let total_str = total
+                            .map(|t| t.to_string())
+                            .unwrap_or_else(|| "*".to_string());
+                        let etag = make_etag(&state.video_id, total);
+                        let content_type = entry.content_type.clone();
+                        drop(state);
+                        if need_bg {
+                            spawn_background_fill(
+                                app.clone(),
+                                video_id.to_string(),
+                                buffer_key.clone(),
+                                Arc::clone(&buf),
+                                None,
+                            );
+                        }
+                        return Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CONTENT_TYPE, content_type)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+                            .header(header::ETAG, etag)
+                            .header(header::CONTENT_LENGTH, slice.len().to_string())
+                            .header(
+                                header::CONTENT_RANGE,
+                                format!("bytes {req_start}-{end}/{total_str}"),
+                            )
+                            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
+                            .header(
+                                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                                "content-length, content-range, accept-ranges",
+                            )
+                            .body(slice)
+                            .unwrap_or_default();
+                    }
                 }
             }
         }
@@ -509,7 +720,8 @@ async fn serve_remote_stream(
         }
 
         if let Some((req_start, req_end_opt)) = resolved_range.filter(|_| wait_for_bg) {
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(8_000);
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_millis(SHORT_SEEK_WAIT_DEADLINE_MS);
             loop {
                 let notified = buf.notify.notified();
                 tokio::pin!(notified);
@@ -551,9 +763,22 @@ async fn serve_remote_stream(
         }
     };
 
-    // 2. Cold start at byte 0: fetch initial 256 KiB chunk with 3x retry, cache, and spawn bg pre-buffer.
+    // 2. Cold start at byte 0: coalesce concurrent requests, fetch initial 256 KiB chunk, cache, and spawn bg pre-buffer.
     if req_start == 0 {
         let buf = buffer_cache.get_or_create(&buffer_key, &info.mime).await;
+        let _init = buf.init_lock.lock().await;
+        {
+            let state = buf.inner.read().await;
+            if !state.data.is_empty() {
+                return build_buffered_response(
+                    &state,
+                    0,
+                    req_end_opt,
+                    range_header.is_some(),
+                    cors_origin,
+                );
+            }
+        }
         let initial_end = req_end_opt
             .map(|e| e.min(INITIAL_CHUNK_BYTES.saturating_sub(1)))
             .unwrap_or(INITIAL_CHUNK_BYTES - 1);
@@ -601,6 +826,7 @@ async fn serve_remote_stream(
         let is_complete = total_size
             .map(|t| (bytes.len() as u64) >= t)
             .unwrap_or(status == StatusCode::OK);
+        let within_ram_cap = total_size.is_none_or(|t| t <= MAX_RAM_BUFFER_BYTES);
 
         {
             let mut state = buf.inner.write().await;
@@ -611,7 +837,7 @@ async fn serve_remote_stream(
                 state.complete = is_complete;
                 state.failed = false;
             }
-            let should_spawn_bg = if !state.complete && !state.downloading {
+            let should_spawn_bg = if !state.complete && !state.downloading && within_ram_cap {
                 state.downloading = true;
                 state.failed = false;
                 true
@@ -641,16 +867,19 @@ async fn serve_remote_stream(
                     mime,
                     full_bytes,
                     settings.ytm_audio_quality.clone(),
-                    info.resolved_with_account,
+                    expect_premium,
                     settings.audio_cache_max_mb,
                 );
             }
         }
 
+        let etag = make_etag(video_id, total_size);
         let mut builder = Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, content_type)
             .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+            .header(header::ETAG, etag)
             .header(header::CONTENT_LENGTH, bytes.len().to_string())
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(
@@ -669,7 +898,7 @@ async fn serve_remote_stream(
         });
     }
 
-    // 3. Far-ahead seek beyond current RAM buffer: fetch directly with resilient retry.
+    // 3. Far-ahead seek beyond current RAM buffer: fetch directly with resilient retry and cache in seek_cache.
     let Some(upstream_range) = compute_upstream_range(range_header) else {
         return range_not_satisfiable_response(None, cors_origin);
     };
@@ -693,11 +922,29 @@ async fn serve_remote_stream(
     let content_type = chunk.content_type;
     let content_range = chunk.content_range;
     let bytes = chunk.bytes;
+    let total_size = if status == StatusCode::OK {
+        Some(bytes.len() as u64)
+    } else {
+        chunk.total_size
+    };
 
+    if status.is_success() && !bytes.is_empty() {
+        if let Some(buf) = buffer_cache.get(&buffer_key).await {
+            let mut state = buf.inner.write().await;
+            if state.total_size.is_none() {
+                state.total_size = total_size;
+            }
+            state.insert_seek_chunk(req_start, content_type.clone(), total_size, bytes.clone());
+        }
+    }
+
+    let etag = make_etag(video_id, total_size);
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+        .header(header::ETAG, etag)
         .header(header::CONTENT_LENGTH, bytes.len().to_string())
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
         .header(
@@ -740,11 +987,14 @@ fn build_buffered_response(
     let end_idx = (capped_end as usize).min(state.data.len().saturating_sub(1));
     let slice = state.data[start_idx..=end_idx].to_vec();
 
+    let etag = make_etag(&state.video_id, state.total_size);
     if !had_range_header && state.complete && req_start == 0 && end_idx + 1 == state.data.len() {
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, state.mime.as_str())
             .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+            .header(header::ETAG, etag)
             .header(header::CONTENT_LENGTH, slice.len().to_string())
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(
@@ -764,6 +1014,8 @@ fn build_buffered_response(
         .status(StatusCode::PARTIAL_CONTENT)
         .header(header::CONTENT_TYPE, state.mime.as_str())
         .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+        .header(header::ETAG, etag)
         .header(header::CONTENT_LENGTH, slice.len().to_string())
         .header(
             header::CONTENT_RANGE,
@@ -804,6 +1056,7 @@ async fn finalize_completed_buffer(
     buf: &TrackBuffer,
     info: &StreamInfo,
     settings: &AppSettings,
+    expect_premium: bool,
 ) {
     let disk_commit = {
         let mut state = buf.inner.write().await;
@@ -825,7 +1078,7 @@ async fn finalize_completed_buffer(
             mime,
             full_bytes,
             settings.ytm_audio_quality.clone(),
-            info.resolved_with_account,
+            expect_premium,
             settings.audio_cache_max_mb,
         );
     }
@@ -845,6 +1098,8 @@ async fn fill_remaining_buffer(
         .try_state::<YtMusicService>()
         .ok_or_else(|| "ytmusic unavailable".to_string())?;
     let settings = db.get_settings().map_err(|e| e.to_string())?;
+    let account = db.get_ytm_account_status().unwrap_or_default();
+    let expect_premium = expects_premium_stream(&settings, &account);
     let mut info = match initial_info {
         Some(i) => i,
         None => ytm
@@ -880,9 +1135,14 @@ async fn fill_remaining_buffer(
             (state.data.len() as u64, state.total_size)
         };
 
+        if total_opt.is_some_and(|t| t > MAX_RAM_BUFFER_BYTES) || offset > MAX_RAM_BUFFER_BYTES {
+            // Avoid exhausting RAM on very long mixes; stream remaining ranges on demand.
+            return Ok(());
+        }
+
         if let Some(total) = total_opt {
             if offset >= total {
-                finalize_completed_buffer(app, buf, &info, &settings).await;
+                finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
                 return Ok(());
             }
         }
@@ -920,7 +1180,7 @@ async fn fill_remaining_buffer(
         };
 
         if chunk.status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            finalize_completed_buffer(app, buf, &info, &settings).await;
+            finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
             return Ok(());
         }
         if let (Some(existing), Some(new_total)) = (total_opt, chunk.total_size) {
@@ -937,7 +1197,7 @@ async fn fill_remaining_buffer(
         let bytes = chunk.bytes;
 
         if bytes.is_empty() {
-            finalize_completed_buffer(app, buf, &info, &settings).await;
+            finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
             return Ok(());
         }
 
@@ -966,7 +1226,7 @@ async fn fill_remaining_buffer(
             state.complete
         };
         if is_now_complete {
-            finalize_completed_buffer(app, buf, &info, &settings).await;
+            finalize_completed_buffer(app, buf, &info, &settings, expect_premium).await;
             return Ok(());
         }
         buf.notify.notify_waiters();
@@ -1349,6 +1609,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
     let is_complete = total_size
         .map(|t| (bytes.len() as u64) >= t)
         .unwrap_or(status == reqwest::StatusCode::OK);
+    let within_ram_cap = total_size.is_none_or(|t| t <= MAX_RAM_BUFFER_BYTES);
     let should_spawn_bg = {
         let mut state = buf.inner.write().await;
         if state.data.is_empty() {
@@ -1358,7 +1619,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             state.complete = is_complete;
             state.failed = false;
         }
-        if !state.complete && !state.downloading {
+        if !state.complete && !state.downloading && within_ram_cap {
             state.downloading = true;
             state.failed = false;
             true
@@ -1382,7 +1643,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             content_type,
             bytes,
             settings.ytm_audio_quality.clone(),
-            info.resolved_with_account,
+            expect_premium,
             settings.audio_cache_max_mb,
         );
     }
@@ -1390,26 +1651,30 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
 
 async fn serve_file_with_range(
     path: &Path,
+    etag_id: Option<&str>,
     range_header: Option<&str>,
     cors_origin: &'static str,
 ) -> Response<Vec<u8>> {
-    serve_file_with_range_inner(path, None, range_header, cors_origin).await
+    serve_file_with_range_inner(path, None, etag_id, range_header, cors_origin).await
 }
 
 async fn serve_file_with_range_inner(
     path: &Path,
     mime_override: Option<&str>,
+    etag_id: Option<&str>,
     range_header: Option<&str>,
     cors_origin: &'static str,
 ) -> Response<Vec<u8>> {
     let path_owned = path.to_path_buf();
     let mime_owned = mime_override.map(str::to_string);
+    let etag_owned = etag_id.map(str::to_string);
     let range_owned = range_header.map(str::to_string);
 
     match tokio::task::spawn_blocking(move || {
         serve_file_with_range_blocking(
             &path_owned,
             mime_owned.as_deref(),
+            etag_owned.as_deref(),
             range_owned.as_deref(),
             cors_origin,
         )
@@ -1428,6 +1693,7 @@ async fn serve_file_with_range_inner(
 fn serve_file_with_range_blocking(
     path: &Path,
     mime_override: Option<&str>,
+    etag_id: Option<&str>,
     range_header: Option<&str>,
     cors_origin: &str,
 ) -> Response<Vec<u8>> {
@@ -1448,6 +1714,10 @@ fn serve_file_with_range_blocking(
     };
 
     let mime = mime_override.unwrap_or_else(|| guess_mime(path));
+    let resolved_id = etag_id
+        .or_else(|| path.file_stem().and_then(|s| s.to_str()))
+        .unwrap_or("file");
+    let etag = make_etag(resolved_id, Some(size));
 
     if let Some(hdr) = range_header {
         let Some((start, end)) = parse_range(hdr, size) else {
@@ -1468,6 +1738,8 @@ fn serve_file_with_range_blocking(
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_TYPE, mime)
             .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+            .header(header::ETAG, etag)
             .header(header::CONTENT_LENGTH, len.to_string())
             .header(
                 header::CONTENT_RANGE,
@@ -1501,6 +1773,8 @@ fn serve_file_with_range_blocking(
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_TYPE, mime)
             .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+            .header(header::ETAG, etag)
             .header(header::CONTENT_LENGTH, len.to_string())
             .header(
                 header::CONTENT_RANGE,
@@ -1533,6 +1807,8 @@ fn serve_file_with_range_blocking(
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, mime)
             .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, MEDIA_CACHE_CONTROL)
+            .header(header::ETAG, etag)
             .header(header::CONTENT_LENGTH, buf.len().to_string())
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, cors_origin)
             .header(
@@ -1726,8 +2002,13 @@ mod tests {
         let tmp_file =
             std::env::temp_dir().join(format!("neiro_range_test_{}.bin", uuid::Uuid::new_v4()));
         std::fs::write(&tmp_file, vec![7u8; 64]).expect("write temp file");
-        let resp_416 =
-            serve_file_with_range_blocking(&tmp_file, Some("audio/mpeg"), Some("bytes=100-200"), "*");
+        let resp_416 = serve_file_with_range_blocking(
+            &tmp_file,
+            Some("audio/mpeg"),
+            Some("track1"),
+            Some("bytes=100-200"),
+            "*",
+        );
         assert_eq!(resp_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(
             resp_416
@@ -1738,9 +2019,29 @@ mod tests {
         );
 
         // HEAD keeps headers and clears body
-        let get_resp = serve_file_with_range_blocking(&tmp_file, Some("audio/mpeg"), None, "*");
+        let get_resp = serve_file_with_range_blocking(
+            &tmp_file,
+            Some("audio/mpeg"),
+            Some("track1"),
+            None,
+            "*",
+        );
         assert_eq!(get_resp.status(), StatusCode::OK);
         assert_eq!(get_resp.body().len(), 64);
+        assert_eq!(
+            get_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=3600")
+        );
+        assert_eq!(
+            get_resp
+                .headers()
+                .get(header::ETAG)
+                .and_then(|v| v.to_str().ok()),
+            Some("\"neiro-track1-64\"")
+        );
         let head_resp = strip_body_for_head(get_resp);
         assert_eq!(head_resp.status(), StatusCode::OK);
         assert!(head_resp.body().is_empty());
@@ -1756,12 +2057,15 @@ mod tests {
 
         // Buffered out-of-bounds response also includes Content-Range: bytes */<available>
         let state = TrackBufferState {
+            video_id: "vid12345678".to_string(),
             data: vec![1u8; 32],
             total_size: Some(64),
             mime: "audio/mp4".to_string(),
             complete: false,
             failed: false,
             downloading: false,
+            seek_cache: HashMap::new(),
+            seek_cache_order: VecDeque::new(),
         };
         let buf_416 = build_buffered_response(&state, 40, None, true, "*");
         assert_eq!(buf_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
@@ -1772,6 +2076,68 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("bytes */32")
         );
+    }
+
+    #[test]
+    fn buffered_response_includes_cache_headers() {
+        let state = TrackBufferState {
+            video_id: "abc123def45".to_string(),
+            data: vec![9u8; 128],
+            total_size: Some(512),
+            mime: "audio/webm".to_string(),
+            complete: false,
+            failed: false,
+            downloading: true,
+            seek_cache: HashMap::new(),
+            seek_cache_order: VecDeque::new(),
+        };
+        let resp = build_buffered_response(&state, 16, Some(63), true, "*");
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=3600")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::ETAG)
+                .and_then(|v| v.to_str().ok()),
+            Some("\"neiro-abc123def45-512\"")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::ACCEPT_RANGES)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 16-63/512")
+        );
+        assert_eq!(resp.body().len(), 48);
+    }
+
+    #[tokio::test]
+    async fn buffer_cache_lru_and_active_track_pinning() {
+        let cache = AudioBufferCache::default();
+        let track_a = cache.get_or_create("trackA:high:false", "audio/webm").await;
+        cache.pin_video("trackA").await;
+
+        // Touching/inserting 8 other tracks must NOT evict pinned trackA.
+        for i in 0..8 {
+            let key = format!("other{i}:high:false");
+            cache.get_or_create(&key, "audio/webm").await;
+        }
+
+        assert!(cache.get("trackA:high:false").await.is_some());
+        assert!(!track_a.cancelled.load(Ordering::Relaxed));
+        // Oldest unpinned entry (other0) should have been evicted.
+        assert!(cache.get("other0:high:false").await.is_none());
+        // Most recent entries remain.
+        assert!(cache.get("other7:high:false").await.is_some());
     }
 
     #[test]

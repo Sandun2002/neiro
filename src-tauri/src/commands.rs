@@ -347,6 +347,7 @@ pub async fn player_resolve_stream(
     db: State<'_, Database>,
     ytm: State<'_, YtMusicService>,
     disk_cache: State<'_, DiskAudioCache>,
+    buffer_cache: State<'_, crate::media_protocol::AudioBufferCache>,
     video_id: String,
 ) -> AppResult<StreamMeta> {
     if let Ok(Some(local_path)) = db.resolve_media_path(&video_id) {
@@ -363,6 +364,8 @@ pub async fn player_resolve_stream(
             });
         }
     }
+
+    buffer_cache.pin_video(&video_id).await;
 
     let settings = db.get_settings()?;
     let account = db.get_ytm_account_status().unwrap_or_default();

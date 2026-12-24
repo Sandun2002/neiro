@@ -466,6 +466,20 @@ mod tests {
             .await
             .is_some());
 
+        // Recent (< 6h) non-256k entry resolved under premium session hits immediately
+        let recent_ts = Utc::now().timestamp_millis() - 60_000;
+        cache
+            .put_atomic(
+                sample_meta("trackRecent", chunk.len() as u64, recent_ts, "best_premium", false, true),
+                &chunk,
+                10,
+            )
+            .await;
+        assert!(cache
+            .lookup("trackRecent", "best_premium", true)
+            .await
+            .is_some());
+
         // Purging non-premium best_premium entries removes low-bitrate caches on upgrade
         cache.purge_non_premium_best().await;
         assert!(cache
