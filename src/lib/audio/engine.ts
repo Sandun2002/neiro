@@ -59,7 +59,10 @@ export class AudioEngine {
   private targetMuted = false;
   private loadSeq = 0;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastWatchdogTime = -1;
+  private lastBufferedEnd = 0;
+  private stallNudgeAttempted = false;
   private abortController = new AbortController();
 
   onTimeUpdate?: (info: AudioTimeUpdate) => void;
@@ -83,6 +86,7 @@ export class AudioEngine {
         const t = this.audio.currentTime || 0;
         if (Math.abs(t - this.lastWatchdogTime) > 0.05) {
           this.lastWatchdogTime = t;
+          this.stallNudgeAttempted = false;
           this.clearStallWatchdog();
         }
         this.onTimeUpdate?.({
@@ -102,7 +106,21 @@ export class AudioEngine {
       },
       { signal }
     );
-    this.audio.addEventListener("progress", () => this.onProgress?.(this.bufferedEnd), { signal });
+    this.audio.addEventListener(
+      "progress",
+      () => {
+        const end = this.bufferedEnd;
+        if (end > this.lastBufferedEnd + 0.25) {
+          this.lastBufferedEnd = end;
+          if (this.stallTimer !== null) {
+            this.clearStallWatchdog();
+            this.startStallWatchdog();
+          }
+        }
+        this.onProgress?.(end);
+      },
+      { signal }
+    );
     this.audio.addEventListener(
       "stalled",
       () => {
@@ -143,6 +161,7 @@ export class AudioEngine {
     this.audio.addEventListener(
       "playing",
       () => {
+        this.stallNudgeAttempted = false;
         this.clearStallWatchdog();
         this.onBuffering?.(false);
       },
@@ -196,19 +215,34 @@ export class AudioEngine {
   }
 
   private startStallWatchdog(): void {
-    if (this.stallTimer !== null || this.audio.paused) return;
+    if (this.stallTimer !== null || this.nudgeTimer !== null || this.audio.paused) return;
     this.stallTimer = setTimeout(() => {
       this.stallTimer = null;
-      if (!this.audio.paused) {
-        this.onStalled?.();
+      if (this.audio.paused) return;
+      if (!this.stallNudgeAttempted && this.bufferedEnd > (this.audio.currentTime || 0) + 0.5) {
+        this.stallNudgeAttempted = true;
+        this.audio.currentTime = (this.audio.currentTime || 0) + 0.01;
+        void this.audio.play().catch(() => {});
+        this.nudgeTimer = setTimeout(() => {
+          this.nudgeTimer = null;
+          if (!this.audio.paused) {
+            this.onStalled?.();
+          }
+        }, 2_500);
+        return;
       }
-    }, 6_000);
+      this.onStalled?.();
+    }, 8_000);
   }
 
   private clearStallWatchdog(): void {
     if (this.stallTimer !== null) {
       clearTimeout(this.stallTimer);
       this.stallTimer = null;
+    }
+    if (this.nudgeTimer !== null) {
+      clearTimeout(this.nudgeTimer);
+      this.nudgeTimer = null;
     }
   }
 
@@ -411,6 +445,8 @@ export class AudioEngine {
     const seq = ++this.loadSeq;
     this.clearStallWatchdog();
     this.lastWatchdogTime = -1;
+    this.lastBufferedEnd = 0;
+    this.stallNudgeAttempted = false;
     this.audio.pause();
     this.ensureGraph();
     if (this.ctx?.state === "suspended") {
@@ -477,27 +513,70 @@ export class AudioEngine {
     }
     await new Promise<void>((resolve, reject) => {
       let settled = false;
-      const timer = setTimeout(() => {
+      let observedBuffered = this.bufferedEnd;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let hardTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        if (hardTimer !== null) {
+          clearTimeout(hardTimer);
+          hardTimer = null;
+        }
+        this.audio.removeEventListener("progress", onLoadProgress);
+      };
+
+      const failTimeout = (msg: string) => {
         if (settled) return;
         settled = true;
+        cleanup();
         if (seq !== this.loadSeq) {
           resolve();
           return;
         }
         this.audio.pause();
-        reject(new Error("Timed out waiting for audio playback to start"));
-      }, 20_000);
+        reject(new Error(msg));
+      };
+
+      const resetIdleTimer = () => {
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer);
+        }
+        idleTimer = setTimeout(
+          () => failTimeout("Timed out waiting for audio playback to start"),
+          20_000
+        );
+      };
+
+      const onLoadProgress = () => {
+        const end = this.bufferedEnd;
+        if (end >= observedBuffered + 0.25) {
+          observedBuffered = end;
+          resetIdleTimer();
+        }
+      };
+
+      this.audio.addEventListener("progress", onLoadProgress);
+      resetIdleTimer();
+      hardTimer = setTimeout(
+        () => failTimeout("Timed out waiting for audio playback to start"),
+        60_000
+      );
+
       this.audio.play().then(
         () => {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
+          cleanup();
           resolve();
         },
         (err) => {
           if (settled) return;
           settled = true;
-          clearTimeout(timer);
+          cleanup();
           if (seq !== this.loadSeq) {
             resolve();
             return;
