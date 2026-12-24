@@ -1485,6 +1485,14 @@ async fn fetch_range_bytes_resilient(
                     {
                         return Err("stream format changed during refresh".to_string());
                     }
+                    if starts_at_zero
+                        && (fresh.format_id != info.format_id || fresh.mime != info.mime)
+                    {
+                        acc.clear();
+                        saved_status = None;
+                        saved_ct = None;
+                        saved_total = None;
+                    }
                     *info = fresh;
                     if attempt + 1 >= max_allowed {
                         max_allowed += 1;

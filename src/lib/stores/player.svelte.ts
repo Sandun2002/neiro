@@ -211,7 +211,7 @@ class PlayerStore {
 
     try {
       let baseUrl = this.activeStream?.streamUrl;
-      const shouldResolveFresh = !baseUrl || (attempt >= 3 && attempt % 3 === 0);
+      const shouldResolveFresh = !baseUrl;
       if (shouldResolveFresh) {
         const meta = await api.resolveStream(track.providerId);
         if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
