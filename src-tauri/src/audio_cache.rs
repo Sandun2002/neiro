@@ -30,6 +30,8 @@ pub struct CachedTrackMeta {
     #[serde(default)]
     pub quality: String,
     pub duration_ms: Option<i64>,
+    #[serde(default)]
+    pub loudness_db: Option<f64>,
     pub last_accessed_ms: i64,
 }
 
@@ -376,6 +378,7 @@ mod tests {
             resolved_for_premium,
             quality: quality.to_string(),
             duration_ms: Some(180_000),
+            loudness_db: None,
             last_accessed_ms: ts,
         }
     }

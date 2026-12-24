@@ -407,6 +407,7 @@ pub struct StreamInfo {
     pub is_premium_stream: bool,
     pub resolved_with_account: bool,
     pub duration_ms: Option<i64>,
+    pub loudness_db: Option<f64>,
     pub expires_at_ms: i64,
     pub issued_at_ms: i64,
     pub headers: HashMap<String, String>,
@@ -423,6 +424,7 @@ pub struct StreamMeta {
     pub format_id: Option<String>,
     pub is_premium_stream: bool,
     pub duration_ms: Option<i64>,
+    pub loudness_db: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

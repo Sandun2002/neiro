@@ -270,6 +270,7 @@ export interface StreamMeta {
   formatId: string | null;
   isPremiumStream: boolean;
   durationMs: number | null;
+  loudnessDb?: number | null;
 }
 
 export interface LyricLine {

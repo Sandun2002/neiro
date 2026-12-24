@@ -361,6 +361,7 @@ pub async fn player_resolve_stream(
                 format_id: None,
                 is_premium_stream: false,
                 duration_ms: None,
+                loudness_db: None,
             });
         }
     }
@@ -384,6 +385,7 @@ pub async fn player_resolve_stream(
             format_id: cached.format_id,
             is_premium_stream: cached.is_premium_stream,
             duration_ms: cached.duration_ms,
+            loudness_db: cached.loudness_db,
         });
     }
 
@@ -397,6 +399,7 @@ pub async fn player_resolve_stream(
         format_id: info.format_id,
         is_premium_stream: info.is_premium_stream,
         duration_ms: info.duration_ms,
+        loudness_db: info.loudness_db,
     })
 }
 

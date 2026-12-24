@@ -401,6 +401,7 @@ async fn try_native_android_vr(
         .and_then(|s| s.parse::<i64>().ok());
 
     let format_id = chosen["itag"].as_u64().map(|id| id.to_string());
+    let loudness_db = extract_loudness_db(&data);
     let now = Utc::now().timestamp_millis();
     let expires_at_ms = extract_expire_ms(&url).unwrap_or(now + 3 * 3600 * 1000);
 
@@ -418,10 +419,17 @@ async fn try_native_android_vr(
         is_premium_stream: false,
         resolved_with_account: false,
         duration_ms,
+        loudness_db,
         expires_at_ms,
         issued_at_ms: now,
         headers,
     })
+}
+
+pub(crate) fn extract_loudness_db(data: &Value) -> Option<f64> {
+    data["playerConfig"]["audioConfig"]["loudnessDb"]
+        .as_f64()
+        .filter(|v| v.is_finite() && (-40.0..=20.0).contains(v))
 }
 
 async fn resolve_via_ytdlp(
@@ -838,6 +846,9 @@ async fn run_ytdlp_inner(
         .map(|s| s.to_string());
     let bitrate_kbps = info["abr"].as_f64().map(|v| v.round() as u32);
     let duration_ms = info["duration"].as_f64().map(|d| (d * 1000.0).round() as i64);
+    let loudness_db = info["loudness_db"]
+        .as_f64()
+        .filter(|v| v.is_finite() && (-40.0..=20.0).contains(v));
 
     let mime = match (info["ext"].as_str(), codec.as_deref()) {
         (Some("m4a"), _) | (Some("mp4"), _) => "audio/mp4",
@@ -873,6 +884,7 @@ async fn run_ytdlp_inner(
         is_premium_stream,
         resolved_with_account: cookie_path.is_some(),
         duration_ms,
+        loudness_db,
         expires_at_ms,
         issued_at_ms: now,
         headers,
@@ -952,6 +964,7 @@ mod tests {
             is_premium_stream: false,
             resolved_with_account: false,
             duration_ms: Some(180_000),
+            loudness_db: None,
             expires_at_ms: now + 3_600_000,
             issued_at_ms: now,
             headers: HashMap::new(),

@@ -216,6 +216,7 @@ class PlayerStore {
         const meta = await api.resolveStream(track.providerId);
         if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
         this.activeStream = meta;
+        this.applyStreamLoudness(track.id, meta);
         if (meta.durationMs && this.duration <= 0) {
           this.duration = meta.durationMs / 1000;
         }
@@ -396,6 +397,18 @@ class PlayerStore {
         durationSecs: this.duration > 0 ? Math.floor(this.duration) : null,
       })
       .catch(() => {});
+  }
+
+  private applyStreamLoudness(trackId: string, meta: StreamMeta): void {
+    if (
+      this.currentTrackLufs === null &&
+      typeof meta.loudnessDb === "number" &&
+      Number.isFinite(meta.loudnessDb)
+    ) {
+      this.currentTrackLufs = TARGET_LUFS + meta.loudnessDb;
+      this.loudnessSavedForTrack = trackId;
+      this.applyNormalizationForCurrent();
+    }
   }
 
   private applyNormalizationForCurrent(): void {
@@ -679,6 +692,7 @@ class PlayerStore {
           const meta = await api.resolveStream(track.providerId);
           if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
           this.activeStream = meta;
+          this.applyStreamLoudness(track.id, meta);
           if (meta.durationMs && this.duration <= 0) {
             this.duration = meta.durationMs / 1000;
           }

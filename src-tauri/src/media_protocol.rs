@@ -1760,6 +1760,7 @@ fn commit_buffer_to_disk(
             resolved_for_premium,
             quality,
             duration_ms: info.duration_ms,
+            loudness_db: info.loudness_db,
             last_accessed_ms: Utc::now().timestamp_millis(),
         };
         disk_cache.put_atomic(meta, &bytes, max_mb).await;
