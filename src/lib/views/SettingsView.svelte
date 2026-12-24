@@ -688,6 +688,44 @@
             {@render switchPill(s.prepareUpcoming)}
           </button>
 
+          <button
+            type="button"
+            role="switch"
+            aria-checked={s.gapless}
+            onclick={() => void appStore.updateSettings({ gapless: !s.gapless })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Gapless Playback</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Preload the next track for seamless 0ms album transitions
+              </div>
+            </div>
+            {@render switchPill(s.gapless)}
+          </button>
+
+          <div class="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Crossfade</div>
+              <div class="font-mono-num text-[11px] text-[var(--fg-2)] mt-0.5">
+                {s.crossfadeSecs <= 0 ? "Off" : `${Math.round(s.crossfadeSecs)}s`}
+              </div>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="12"
+              step="1"
+              value={s.crossfadeSecs}
+              aria-label="Crossfade duration"
+              oninput={(e) =>
+                appStore.updateSettingsDebounced({
+                  crossfadeSecs: Number((e.currentTarget as HTMLInputElement).value),
+                })}
+              class="neiro-range w-full sm:w-48"
+            />
+          </div>
+
           <div class="py-4 flex flex-wrap items-center justify-between gap-3">
             <div class="min-w-0 flex-1">
               <div class="text-xs font-medium text-[var(--fg-0)]">Audio Stream Cache</div>

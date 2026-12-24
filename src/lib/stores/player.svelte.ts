@@ -92,6 +92,9 @@ class PlayerStore {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private pauseRequestedDuringLoad = false;
   private loadedTrackId: string | null = null;
+  private preloadingTrackId: string | null = null;
+  private preloadedStreamMeta: StreamMeta | null = null;
+  private handoffInProgress = false;
   private trackCpn = "";
   private reportedStart = false;
   private reportedWatchtime = false;
@@ -113,6 +116,7 @@ class PlayerStore {
       this.syncMediaPositionState();
       this.sampleLoudnessTick();
       this.reportYtmProgressTick();
+      this.maybeScheduleSeamlessNext(currentTime);
       if (this.isPlaying && this.queue.length > 0 && Date.now() - this.lastQueueSaveAt >= 10_000) {
         this.saveQueueNow();
       }
@@ -141,6 +145,17 @@ class PlayerStore {
     };
     this.engine.onEnded = () => {
       this.clearRetryTimer();
+      const upcoming = this.getUpcomingTrack();
+      if (
+        this.repeat !== "one" &&
+        upcoming &&
+        appStore.settings.gapless &&
+        this.engine.preloadedTrackId === upcoming.track.id &&
+        !this.handoffInProgress
+      ) {
+        void this.performSeamlessTransition(upcoming.track, upcoming.index, 0);
+        return;
+      }
       void this.next(true);
     };
     this.engine.onError = (message) => {
@@ -150,6 +165,157 @@ class PlayerStore {
     };
 
     this.registerMediaSessionHandlers();
+  }
+
+  private getUpcomingTrack(): { track: Track; index: number } | null {
+    if (this.queue.length === 0) return null;
+    const nextIdx = this.queueIndex + 1;
+    if (nextIdx < this.queue.length) {
+      return { track: this.queue[nextIdx], index: nextIdx };
+    }
+    if (this.repeat === "all" && this.queue.length > 1) {
+      return { track: this.queue[0], index: 0 };
+    }
+    return null;
+  }
+
+  private localMediaUrl(track: Track): string {
+    const encoded = encodeURIComponent(track.id);
+    const isWin =
+      appStore.appInfo?.platform === "windows" ||
+      (typeof navigator !== "undefined" && navigator.userAgent.includes("Windows"));
+    return isWin
+      ? `http://neiro-media.localhost/local/${encoded}`
+      : `neiro-media://localhost/local/${encoded}`;
+  }
+
+  private cancelPreloadState(): void {
+    this.preloadingTrackId = null;
+    this.preloadedStreamMeta = null;
+    this.engine.cancelPreload();
+  }
+
+  private maybeScheduleSeamlessNext(currentTime: number): void {
+    if (
+      !this.isPlaying ||
+      this.duration <= 15 ||
+      this.repeat === "one" ||
+      this.handoffInProgress ||
+      this.loadingTrackId !== null
+    ) {
+      return;
+    }
+    const crossfadeSecs = Math.max(0, Math.min(12, appStore.settings.crossfadeSecs || 0));
+    if (!appStore.settings.gapless && crossfadeSecs <= 0) return;
+
+    const upcoming = this.getUpcomingTrack();
+    if (!upcoming) return;
+    const remaining = this.duration - currentTime;
+    const preloadWindow = Math.max(12, crossfadeSecs + 6);
+
+    if (
+      remaining <= preloadWindow &&
+      this.engine.preloadedTrackId !== upcoming.track.id &&
+      this.preloadingTrackId !== upcoming.track.id
+    ) {
+      const seq = this.playSeq;
+      const target = upcoming.track;
+      this.preloadingTrackId = target.id;
+      void (async () => {
+        try {
+          let url: string;
+          let meta: StreamMeta | null = null;
+          if (target.isLocal) {
+            url = this.localMediaUrl(target);
+          } else {
+            meta = await api.resolveStream(target.providerId);
+            url = meta.streamUrl;
+          }
+          if (seq !== this.playSeq || this.getUpcomingTrack()?.track.id !== target.id) {
+            return;
+          }
+          const ok = await this.engine.preloadNext(url, target.id);
+          if (seq !== this.playSeq || this.getUpcomingTrack()?.track.id !== target.id) {
+            return;
+          }
+          if (ok) {
+            this.preloadedStreamMeta = meta;
+          }
+        } catch {
+          // Best-effort preload; normal playback fallback handles failures.
+        } finally {
+          if (this.preloadingTrackId === target.id) {
+            this.preloadingTrackId = null;
+          }
+        }
+      })();
+    }
+
+    if (
+      crossfadeSecs > 0 &&
+      remaining <= crossfadeSecs &&
+      this.engine.preloadedTrackId === upcoming.track.id
+    ) {
+      void this.performSeamlessTransition(upcoming.track, upcoming.index, crossfadeSecs);
+    }
+  }
+
+  private async performSeamlessTransition(
+    nextTrack: Track,
+    nextIndex: number,
+    crossfadeSecs: number
+  ): Promise<void> {
+    if (this.handoffInProgress) return;
+    this.handoffInProgress = true;
+    const preloadedMeta = this.preloadedStreamMeta;
+    try {
+      this.finalizeCurrentTrackPlay(true);
+      const ok = await this.engine.handoffToPreloaded(crossfadeSecs);
+      if (!ok) {
+        await this.playTrack(nextTrack, undefined, 0, nextIndex);
+        return;
+      }
+
+      this.playSeq += 1;
+      this.preloadedStreamMeta = null;
+      this.preloadingTrackId = null;
+      this.currentTrack = nextTrack;
+      this.queueIndex = nextIndex;
+      this.activeStream = nextTrack.isLocal ? null : preloadedMeta;
+      this.loadedTrackId = nextTrack.id;
+      this.loadingTrackId = null;
+      this.currentTime = 0;
+      this.bufferedTime = this.engine.bufferedEnd;
+      this.duration =
+        (nextTrack.durationMs ?? preloadedMeta?.durationMs ?? 0) / 1000;
+      this.currentTrackLufs = null;
+      this.loudnessSamples = [];
+      this.loudnessSavedForTrack = null;
+      this.autoRetryCount = 0;
+      this.connectionState = "idle";
+      this.lastErrorMessage = null;
+      this.trackCpn = generateCpn();
+      this.reportedStart = false;
+      this.reportedWatchtime = false;
+      if (preloadedMeta && !nextTrack.isLocal) {
+        this.applyStreamLoudness(nextTrack.id, preloadedMeta);
+      }
+      this.syncWithSettings();
+      this.syncMediaSessionMetadata();
+      this.syncMediaSessionPlayback();
+      this.syncPresence();
+      this.scheduleQueueSave();
+      void api.getLoudness(nextTrack.id).then((rec) => {
+        if (rec && this.currentTrack?.id === nextTrack.id) {
+          this.currentTrackLufs = rec.lufs;
+          this.loudnessSavedForTrack = nextTrack.id;
+          this.applyNormalizationForCurrent();
+        }
+      });
+      this.warmUpcomingTrack();
+    } finally {
+      this.handoffInProgress = false;
+    }
   }
 
   private clearRetryTimer(): void {
@@ -553,6 +719,7 @@ class PlayerStore {
     this.finalizeCurrentTrackPlay(false);
 
     this.clearRetryTimer();
+    this.cancelPreloadState();
     this.bufferedTime = 0;
     this.connectionState = "idle";
     this.lastErrorMessage = null;
@@ -624,13 +791,7 @@ class PlayerStore {
     });
 
     if (track.isLocal && track.id) {
-      const encoded = encodeURIComponent(track.id);
-      const isWin =
-        appStore.appInfo?.platform === "windows" ||
-        (typeof navigator !== "undefined" && navigator.userAgent.includes("Windows"));
-      const localUrl = isWin
-        ? `http://neiro-media.localhost/local/${encoded}`
-        : `neiro-media://localhost/local/${encoded}`;
+      const localUrl = this.localMediaUrl(track);
       this.loadingTrackId = track.id;
       try {
         await this.engine.loadAndPlay(localUrl, startAtSecs);
@@ -953,6 +1114,9 @@ class PlayerStore {
 
   async next(fromEnded = false): Promise<void> {
     if (this.queue.length === 0) return;
+    if (!fromEnded) {
+      this.cancelPreloadState();
+    }
     if (fromEnded && this.repeat === "one" && this.currentTrack) {
       this.finalizeCurrentTrackPlay(true);
       this.playSeq += 1;
@@ -1155,6 +1319,7 @@ class PlayerStore {
         : 0;
     }
 
+    this.cancelPreloadState();
     this.warmUpcomingTrack();
     this.scheduleQueueSave();
   }
@@ -1184,6 +1349,7 @@ class PlayerStore {
       this.originalQueue = nextOrig;
     }
 
+    this.cancelPreloadState();
     this.warmUpcomingTrack();
     this.scheduleQueueSave();
     appStore.toast(`Playing "${track.title}" next`, "info");
@@ -1249,6 +1415,7 @@ class PlayerStore {
     if (!this.shuffle) {
       this.originalQueue = [...nextQueue];
     }
+    this.cancelPreloadState();
     this.warmUpcomingTrack();
     this.scheduleQueueSave();
   }
@@ -1263,6 +1430,7 @@ class PlayerStore {
       const keptIds = new Set(kept.map((t) => t.id));
       this.originalQueue = this.originalQueue.filter((t) => keptIds.has(t.id));
     }
+    this.cancelPreloadState();
     this.scheduleQueueSave();
   }
 
