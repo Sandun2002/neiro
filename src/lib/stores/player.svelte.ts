@@ -460,6 +460,7 @@ class PlayerStore {
 
   syncWithSettings(): void {
     this.engine.setVolume(appStore.settings.volume, appStore.settings.muted);
+    this.engine.setMono(appStore.settings.monoAudio);
     this.engine.applyEffects(appStore.settings.effects);
     this.applyNormalizationForCurrent();
     this.syncPresence();

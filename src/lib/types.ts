@@ -98,6 +98,10 @@ export interface AppSettings {
   effects: AudioEffects;
   onboarded: boolean;
   autoUpdateTools: boolean;
+  monoAudio: boolean;
+  gapless: boolean;
+  crossfadeSecs: number;
+  outputDeviceId: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -134,6 +138,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   onboarded: true,
   autoUpdateTools: true,
+  monoAudio: false,
+  gapless: true,
+  crossfadeSecs: 0,
+  outputDeviceId: "",
 };
 
 export interface WindowRuntimeState {

@@ -656,6 +656,25 @@
           <button
             type="button"
             role="switch"
+            aria-checked={s.monoAudio}
+            onclick={() =>
+              void appStore.updateSettings({ monoAudio: !s.monoAudio }).then(() => {
+                playerStore.syncWithSettings();
+              })}
+            class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"
+          >
+            <div>
+              <div class="text-xs font-medium text-[var(--fg-0)]">Mono Audio</div>
+              <div class="text-[11px] text-[var(--fg-2)] mt-0.5">
+                Mix left and right channels into mono for single-earbud listening
+              </div>
+            </div>
+            {@render switchPill(s.monoAudio)}
+          </button>
+
+          <button
+            type="button"
+            role="switch"
             aria-checked={s.prepareUpcoming}
             onclick={() => void appStore.updateSettings({ prepareUpcoming: !s.prepareUpcoming })}
             class="w-full py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition"

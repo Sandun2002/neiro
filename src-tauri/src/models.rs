@@ -157,6 +157,14 @@ pub struct AppSettings {
     pub onboarded: bool,
     #[serde(default = "default_true")]
     pub auto_update_tools: bool,
+    #[serde(default)]
+    pub mono_audio: bool,
+    #[serde(default = "default_true")]
+    pub gapless: bool,
+    #[serde(default)]
+    pub crossfade_secs: f32,
+    #[serde(default)]
+    pub output_device_id: String,
 }
 
 impl Default for AppSettings {
@@ -186,6 +194,10 @@ impl Default for AppSettings {
             effects: AudioEffects::default(),
             onboarded: false,
             auto_update_tools: true,
+            mono_audio: false,
+            gapless: true,
+            crossfade_secs: 0.0,
+            output_device_id: String::new(),
         }
     }
 }

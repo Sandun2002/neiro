@@ -57,7 +57,9 @@ export class AudioEngine {
   private normDb = 0;
   private targetVolume = 1;
   private targetMuted = false;
+  private monoEnabled = false;
   private loadSeq = 0;
+  private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
   private nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastWatchdogTime = -1;
@@ -350,6 +352,13 @@ export class AudioEngine {
 
     const normGain = ctx.createGain();
     normGain.gain.value = Math.pow(10, this.normDb / 20);
+    if (this.monoEnabled) {
+      normGain.channelCount = 1;
+      normGain.channelCountMode = "explicit";
+    } else {
+      normGain.channelCount = 2;
+      normGain.channelCountMode = "max";
+    }
 
     const gain = ctx.createGain();
     gain.gain.value = this.effectiveOutputGain();
@@ -441,8 +450,37 @@ export class AudioEngine {
     return this.audio.paused;
   }
 
+  private clearPauseTimer(): void {
+    if (this.pauseTimer !== null) {
+      clearTimeout(this.pauseTimer);
+      this.pauseTimer = null;
+    }
+  }
+
+  private rampGain(target: number, durationSecs = 0.025): void {
+    if (!this.gainNode || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const safeTarget = Math.max(0, target);
+    this.gainNode.gain.cancelScheduledValues(now);
+    this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
+    this.gainNode.gain.linearRampToValueAtTime(safeTarget, now + durationSecs);
+  }
+
+  setMono(enabled: boolean): void {
+    this.monoEnabled = enabled;
+    if (!this.normGain) return;
+    if (enabled) {
+      this.normGain.channelCount = 1;
+      this.normGain.channelCountMode = "explicit";
+    } else {
+      this.normGain.channelCount = 2;
+      this.normGain.channelCountMode = "max";
+    }
+  }
+
   async loadAndPlay(url: string, startAtSecs = 0): Promise<void> {
     const seq = ++this.loadSeq;
+    this.clearPauseTimer();
     this.clearStallWatchdog();
     this.lastWatchdogTime = -1;
     this.lastBufferedEnd = 0;
@@ -509,7 +547,8 @@ export class AudioEngine {
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
       this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setValueAtTime(this.effectiveOutputGain(), now);
+      this.gainNode.gain.setValueAtTime(0.0001, now);
+      this.gainNode.gain.linearRampToValueAtTime(this.effectiveOutputGain(), now + 0.025);
     }
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -588,14 +627,18 @@ export class AudioEngine {
   }
 
   async play(): Promise<void> {
+    const seq = ++this.loadSeq;
+    this.clearPauseTimer();
     this.ensureGraph();
     if (this.ctx?.state === "suspended") {
       await this.ctx.resume();
     }
+    if (seq !== this.loadSeq) return;
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
       this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setValueAtTime(this.effectiveOutputGain(), now);
+      this.gainNode.gain.setValueAtTime(0.0001, now);
+      this.gainNode.gain.linearRampToValueAtTime(this.effectiveOutputGain(), now + 0.025);
     }
     if (this.audio.src) {
       await this.audio.play();
@@ -603,8 +646,19 @@ export class AudioEngine {
   }
 
   pause(): void {
-    this.loadSeq++;
+    const seq = ++this.loadSeq;
+    this.clearPauseTimer();
     this.clearStallWatchdog();
+    if (this.ctx && this.gainNode && !this.audio.paused) {
+      this.rampGain(0, 0.025);
+      this.pauseTimer = setTimeout(() => {
+        this.pauseTimer = null;
+        if (seq !== this.loadSeq) return;
+        this.audio.pause();
+        this.rampGain(this.effectiveOutputGain(), 0.01);
+      }, 28);
+      return;
+    }
     this.audio.pause();
     if (this.gainNode && this.ctx) {
       const now = this.ctx.currentTime;
@@ -619,6 +673,15 @@ export class AudioEngine {
       Number.isFinite(this.audio.duration) && this.audio.duration > 0
         ? Math.min(Math.max(0, seconds), this.audio.duration)
         : Math.max(0, seconds);
+    if (!this.audio.paused && this.ctx && this.gainNode) {
+      const now = this.ctx.currentTime;
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
+      this.gainNode.gain.linearRampToValueAtTime(0.001, now + 0.015);
+      this.audio.currentTime = clamped;
+      this.gainNode.gain.linearRampToValueAtTime(this.effectiveOutputGain(), now + 0.04);
+      return true;
+    }
     this.audio.currentTime = clamped;
     return true;
   }
@@ -630,7 +693,7 @@ export class AudioEngine {
     if (this.gainNode && this.ctx) {
       this.audio.volume = 1;
       this.audio.muted = false;
-      this.gainNode.gain.setTargetAtTime(this.effectiveOutputGain(), this.ctx.currentTime, 0.015);
+      this.rampGain(this.effectiveOutputGain(), 0.02);
     } else {
       this.audio.volume = muted ? 0 : clamped;
       this.audio.muted = muted;
@@ -703,6 +766,7 @@ export class AudioEngine {
 
   dispose(): void {
     this.loadSeq++;
+    this.clearPauseTimer();
     this.clearStallWatchdog();
     this.abortController.abort();
     this.audio.pause();
