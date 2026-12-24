@@ -428,6 +428,7 @@ export class AudioEngine {
             resolve();
             return;
           }
+          this.audio.pause();
           reject(new Error("Timed out waiting for audio metadata"));
         }, 15_000);
         const cleanup = () => {
@@ -483,6 +484,7 @@ export class AudioEngine {
           resolve();
           return;
         }
+        this.audio.pause();
         reject(new Error("Timed out waiting for audio playback to start"));
       }, 20_000);
       this.audio.play().then(

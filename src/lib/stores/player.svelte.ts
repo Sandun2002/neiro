@@ -753,9 +753,27 @@ class PlayerStore {
       return;
     }
 
-    if (this.connectionState === "error" || this.connectionState === "reconnecting") {
+    if (this.connectionState === "reconnecting") {
+      this.clearRetryTimer();
+      this.connectionState = "idle";
+      this.lastErrorMessage = null;
+      this.engine.pause();
+      this.isPlaying = false;
+      this.syncMediaSessionPlayback();
+      this.syncPresence();
+      return;
+    }
+
+    if (this.connectionState === "error") {
       this.clearRetryTimer();
       this.autoRetryCount = 0;
+      this.connectionState = "reconnecting";
+      this.lastErrorMessage = null;
+      if (!track.isLocal) {
+        const resumeAt = this.pendingSeekSecs ?? this.currentTime;
+        void this.runRecoveryAttempt(track, 1, resumeAt, this.playSeq, "Manual retry");
+        return;
+      }
     }
 
     if (

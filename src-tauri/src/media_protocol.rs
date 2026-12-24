@@ -928,7 +928,7 @@ async fn serve_remote_stream(
         chunk.total_size
     };
 
-    if status.is_success() && !bytes.is_empty() {
+    if status == StatusCode::PARTIAL_CONTENT && !bytes.is_empty() {
         if let Some(buf) = buffer_cache.get(&buffer_key).await {
             let mut state = buf.inner.write().await;
             if state.total_size.is_none() {
@@ -1276,17 +1276,19 @@ async fn fetch_range_bytes_resilient(
     let mut attempt: u32 = 0;
     let mut max_allowed = max_attempts.max(1);
     let mut refreshed_on_403 = false;
+    let mut skip_next_backoff = false;
 
     while attempt < max_allowed {
         if is_cancelled(cancel_flag) {
             return Err("cancelled".into());
         }
-        if attempt > 0 {
+        if attempt > 0 && !skip_next_backoff {
             let delay_ms = (350u64 << (attempt - 1).min(4)).min(4_000);
             if sleep_cancelable(delay_ms, cancel_flag).await {
                 return Err("cancelled".into());
             }
         }
+        skip_next_backoff = false;
 
         let client = if attempt == 0 {
             &ytm.client.media_http
@@ -1350,6 +1352,7 @@ async fn fetch_range_bytes_resilient(
                 if attempt + 1 >= max_allowed {
                     max_allowed += 1;
                 }
+                skip_next_backoff = true;
                 attempt += 1;
                 continue;
             }
@@ -1369,6 +1372,7 @@ async fn fetch_range_bytes_resilient(
                     if attempt + 1 >= max_allowed {
                         max_allowed += 1;
                     }
+                    skip_next_backoff = true;
                     attempt += 1;
                     continue;
                 }
@@ -1579,6 +1583,13 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
         return;
     };
     let buf = buffer_cache.get_or_create(&buffer_key, &info.mime).await;
+    let _init = buf.init_lock.lock().await;
+    {
+        let st = buf.inner.read().await;
+        if !st.data.is_empty() || st.downloading {
+            return;
+        }
+    }
     let range_str = format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
     let Ok(chunk) = fetch_range_bytes_resilient(
         &ytm,
