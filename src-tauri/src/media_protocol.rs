@@ -559,70 +559,44 @@ async fn serve_remote_stream(
             .unwrap_or(INITIAL_CHUNK_BYTES - 1);
         let range_str = format!("bytes=0-{initial_end}");
 
-        let resp = match fetch_range_resilient(
+        let chunk = match fetch_range_bytes_resilient(
             &ytm,
             &db,
             &settings,
             video_id,
             &mut info,
             &range_str,
-            3,
+            4,
+            None,
         )
         .await
         {
-            Ok(r) => r,
+            Ok(c) => c,
             Err(e) => {
                 return json_error_with_origin(StatusCode::BAD_GATEWAY, e, cors_origin)
             }
         };
 
-        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| info.mime.clone());
-        let content_range = resp
-            .headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
-        let parsed_total = content_range
-            .as_deref()
-            .and_then(parse_content_range_total_size);
-
-        let bytes = match resp.bytes().await {
-            Ok(b) => b.to_vec(),
-            Err(e) => {
-                return json_error_with_origin(
-                    StatusCode::BAD_GATEWAY,
-                    format!("upstream body failed: {e}"),
-                    cors_origin,
-                )
-            }
-        };
-
-        let is_valid = status.is_success()
-            && !bytes.is_empty()
-            && is_valid_audio_payload(&content_type, &bytes);
-
-        if !is_valid {
+        let status = StatusCode::from_u16(chunk.status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        if !status.is_success() {
             return json_error_with_origin(
                 StatusCode::BAD_GATEWAY,
                 format!(
                     "invalid upstream audio payload (status {}, type {})",
                     status.as_u16(),
-                    content_type
+                    chunk.content_type
                 ),
                 cors_origin,
             );
         }
+        let content_type = chunk.content_type;
+        let content_range = chunk.content_range;
+        let bytes = chunk.bytes;
 
         let total_size = if status == StatusCode::OK {
             Some(bytes.len() as u64)
         } else {
-            parsed_total
+            chunk.total_size
         };
         let is_complete = total_size
             .map(|t| (bytes.len() as u64) >= t)
@@ -699,44 +673,26 @@ async fn serve_remote_stream(
     let Some(upstream_range) = compute_upstream_range(range_header) else {
         return range_not_satisfiable_response(None, cors_origin);
     };
-    let resp = match fetch_range_resilient(
+    let chunk = match fetch_range_bytes_resilient(
         &ytm,
         &db,
         &settings,
         video_id,
         &mut info,
         &upstream_range,
-        3,
+        4,
+        None,
     )
     .await
     {
-        Ok(r) => r,
+        Ok(c) => c,
         Err(e) => return json_error_with_origin(StatusCode::BAD_GATEWAY, e, cors_origin),
     };
 
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| info.mime.clone());
-    let content_range = resp
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
-    let bytes = match resp.bytes().await {
-        Ok(b) => b.to_vec(),
-        Err(e) => {
-            return json_error_with_origin(
-                StatusCode::BAD_GATEWAY,
-                format!("upstream body failed: {e}"),
-                cors_origin,
-            )
-        }
-    };
+    let status = StatusCode::from_u16(chunk.status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = chunk.content_type;
+    let content_range = chunk.content_range;
+    let bytes = chunk.bytes;
 
     let mut builder = Response::builder()
         .status(status)
@@ -937,100 +893,48 @@ async fn fill_remaining_buffer(
         };
         let range = format!("bytes={offset}-{end}");
 
-        let mut chunk_bytes: Option<(Vec<u8>, Option<u64>, bool)> = None;
-        let mut last_err = String::new();
-        let mut format_mismatch = false;
-
-        for attempt in 0..8u32 {
-            if buf.cancelled.load(Ordering::Relaxed) {
-                return Ok(());
-            }
-            if attempt > 0 {
-                let delay_ms = (300u64 << (attempt - 1)).min(4_000);
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                if buf.cancelled.load(Ordering::Relaxed) {
+        let chunk = match fetch_range_bytes_resilient(
+            &ytm,
+            &db,
+            &settings,
+            video_id,
+            &mut info,
+            &range,
+            6,
+            Some(&buf.cancelled),
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                if e == "cancelled" {
                     return Ok(());
                 }
-            }
-            let resp = match fetch_range_resilient(
-                &ytm,
-                &db,
-                &settings,
-                video_id,
-                &mut info,
-                &range,
-                2,
-            )
-            .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    if e.contains("stream format changed") {
-                        last_err = e;
-                        format_mismatch = true;
-                        break;
+                if e.contains("stream format changed") {
+                    if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                        cache.remove(buffer_key).await;
                     }
-                    last_err = e;
-                    continue;
                 }
-            };
-
-            let status = resp.status();
-            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-                finalize_completed_buffer(app, buf, &info, &settings).await;
-                return Ok(());
+                return Err(e);
             }
-            if !status.is_success() {
-                last_err = format!("HTTP {status}");
-                continue;
-            }
-
-            let parsed_total = resp
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(parse_content_range_total_size);
-            if let (Some(existing), Some(new_total)) = (total_opt, parsed_total) {
-                if existing != new_total {
-                    last_err = "stream total size changed during refresh".to_string();
-                    format_mismatch = true;
-                    break;
-                }
-            }
-            let chunk_ctype = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let is_200 = status == reqwest::StatusCode::OK;
-
-            match resp.bytes().await {
-                Ok(b) => {
-                    let vec = b.to_vec();
-                    if !is_valid_audio_payload(&chunk_ctype, &vec) {
-                        last_err = format!("non-audio payload ({chunk_ctype})");
-                        continue;
-                    }
-                    chunk_bytes = Some((vec, parsed_total, is_200));
-                    break;
-                }
-                Err(e) => {
-                    last_err = format!("body read failed: {e}");
-                }
-            }
-        }
-
-        if format_mismatch {
-            if let Some(cache) = app.try_state::<AudioBufferCache>() {
-                cache.remove(buffer_key).await;
-            }
-            return Err(last_err);
-        }
-
-        let Some((bytes, parsed_total, is_200)) = chunk_bytes else {
-            return Err(last_err);
         };
+
+        if chunk.status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            finalize_completed_buffer(app, buf, &info, &settings).await;
+            return Ok(());
+        }
+        if let (Some(existing), Some(new_total)) = (total_opt, chunk.total_size) {
+            if existing != new_total {
+                if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                    cache.remove(buffer_key).await;
+                }
+                return Err("stream total size changed during refresh".to_string());
+            }
+        }
+
+        let is_200 = chunk.status == reqwest::StatusCode::OK;
+        let parsed_total = chunk.total_size;
+        let bytes = chunk.bytes;
 
         if bytes.is_empty() {
             finalize_completed_buffer(app, buf, &info, &settings).await;
@@ -1069,7 +973,36 @@ async fn fill_remaining_buffer(
     }
 }
 
-async fn fetch_range_resilient(
+struct FetchedChunk {
+    status: reqwest::StatusCode,
+    content_type: String,
+    content_range: Option<String>,
+    total_size: Option<u64>,
+    bytes: Vec<u8>,
+}
+
+fn is_retryable_media_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 403 | 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(Ordering::Relaxed))
+}
+
+async fn sleep_cancelable(duration_ms: u64, cancel_flag: Option<&AtomicBool>) -> bool {
+    let mut remaining = duration_ms;
+    while remaining > 0 {
+        if is_cancelled(cancel_flag) {
+            return true;
+        }
+        let step = remaining.min(100);
+        tokio::time::sleep(Duration::from_millis(step)).await;
+        remaining -= step;
+    }
+    is_cancelled(cancel_flag)
+}
+
+async fn fetch_range_bytes_resilient(
     ytm: &YtMusicService,
     db: &Database,
     settings: &AppSettings,
@@ -1077,53 +1010,154 @@ async fn fetch_range_resilient(
     info: &mut StreamInfo,
     range: &str,
     max_attempts: u32,
-) -> Result<reqwest::Response, String> {
-    let mut last_err = String::new();
-    let mut resp_opt = None;
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<FetchedChunk, String> {
+    let mut last_err = String::from("upstream fetch failed");
+    let mut attempt: u32 = 0;
+    let mut max_allowed = max_attempts.max(1);
+    let mut refreshed_on_403 = false;
 
-    for attempt in 0..max_attempts {
+    while attempt < max_allowed {
+        if is_cancelled(cancel_flag) {
+            return Err("cancelled".into());
+        }
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(250 * attempt as u64)).await;
-        }
-        match fetch_upstream_range(ytm, info, range, attempt == 0).await {
-            Ok(r) => {
-                resp_opt = Some(r);
-                break;
+            let delay_ms = (350u64 << (attempt - 1).min(4)).min(4_000);
+            if sleep_cancelable(delay_ms, cancel_flag).await {
+                return Err("cancelled".into());
             }
+        }
+
+        let client = if attempt == 0 {
+            &ytm.client.media_http
+        } else {
+            &ytm.client.media_http_fresh
+        };
+
+        let mut req = client.get(&info.url).header("Range", range);
+        for (k, v) in &info.headers {
+            if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
+                req = req.header(k, v);
+            }
+        }
+
+        let resp = match req.send().await {
+            Ok(r) => r,
             Err(e) => {
-                last_err = e.to_string();
+                last_err = format!("upstream send failed: {e}");
+                attempt += 1;
+                continue;
             }
+        };
+
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| info.mime.clone());
+        let content_range = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let total_size = if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            content_range
+                .as_deref()
+                .and_then(parse_content_range_total_size)
+        } else {
+            None
+        };
+
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            return Ok(FetchedChunk {
+                status,
+                content_type,
+                content_range,
+                total_size,
+                bytes: Vec::new(),
+            });
         }
+
+        if status == reqwest::StatusCode::FORBIDDEN {
+            let age_ms = Utc::now().timestamp_millis() - info.issued_at_ms;
+            if age_ms < ACTIVATION_WINDOW_MS {
+                last_err = "upstream returned 403 during activation window".into();
+                if sleep_cancelable(350, cancel_flag).await {
+                    return Err("cancelled".into());
+                }
+                if attempt + 1 >= max_allowed {
+                    max_allowed += 1;
+                }
+                attempt += 1;
+                continue;
+            }
+
+            last_err = "upstream returned 403".into();
+            if !refreshed_on_403 {
+                refreshed_on_403 = true;
+                ytm.invalidate_stream(video_id).await;
+                if let Ok(fresh) = ytm.resolve_stream(video_id, settings, db).await {
+                    let starts_at_zero = range.starts_with("bytes=0-");
+                    if !starts_at_zero
+                        && (fresh.format_id != info.format_id || fresh.mime != info.mime)
+                    {
+                        return Err("stream format changed during refresh".to_string());
+                    }
+                    *info = fresh;
+                    if attempt + 1 >= max_allowed {
+                        max_allowed += 1;
+                    }
+                    attempt += 1;
+                    continue;
+                }
+            }
+            attempt += 1;
+            continue;
+        }
+
+        if is_retryable_media_status(status) {
+            last_err = format!("upstream returned HTTP {status}");
+            attempt += 1;
+            continue;
+        }
+
+        if !status.is_success() {
+            last_err = format!("upstream returned HTTP {status}");
+            attempt += 1;
+            continue;
+        }
+
+        let bytes = match resp.bytes().await {
+            Ok(b) => b.to_vec(),
+            Err(e) => {
+                last_err = format!("upstream body failed: {e}");
+                attempt += 1;
+                continue;
+            }
+        };
+
+        if bytes.is_empty() || !is_valid_audio_payload(&content_type, &bytes) {
+            last_err = format!(
+                "invalid upstream audio payload (status {}, type {})",
+                status.as_u16(),
+                content_type
+            );
+            attempt += 1;
+            continue;
+        }
+
+        return Ok(FetchedChunk {
+            status,
+            content_type,
+            content_range,
+            total_size,
+            bytes,
+        });
     }
 
-    let mut resp = resp_opt.ok_or(last_err)?;
-
-    while resp.status() == reqwest::StatusCode::FORBIDDEN
-        && Utc::now().timestamp_millis() - info.issued_at_ms < ACTIVATION_WINDOW_MS
-    {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        match fetch_upstream_range(ytm, info, range, false).await {
-            Ok(r) => resp = r,
-            Err(_) => break,
-        }
-    }
-
-    if resp.status() == reqwest::StatusCode::FORBIDDEN
-        && Utc::now().timestamp_millis() - info.issued_at_ms >= ACTIVATION_WINDOW_MS
-    {
-        ytm.invalidate_stream(video_id).await;
-        if let Ok(fresh) = ytm.resolve_stream(video_id, settings, db).await {
-            if fresh.format_id != info.format_id || fresh.mime != info.mime {
-                return Err("stream format changed during refresh".to_string());
-            }
-            *info = fresh;
-            if let Ok(r) = fetch_upstream_range(ytm, info, range, false).await {
-                resp = r;
-            }
-        }
-    }
-
-    Ok(resp)
+    Err(last_err)
 }
 
 fn is_valid_audio_payload(content_type: &str, bytes: &[u8]) -> bool {
@@ -1174,35 +1208,6 @@ fn parse_requested_range(range_header: Option<&str>) -> Option<(u64, Option<u64>
 fn parse_content_range_total_size(header_val: &str) -> Option<u64> {
     let (_, total_part) = header_val.trim().rsplit_once('/')?;
     total_part.trim().parse::<u64>().ok()
-}
-
-async fn fetch_upstream_range(
-    ytm: &YtMusicService,
-    info: &StreamInfo,
-    range: &str,
-    pooled: bool,
-) -> Result<reqwest::Response, reqwest::Error> {
-    let fresh_client;
-    let client = if pooled {
-        &ytm.client.http
-    } else {
-        fresh_client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .read_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(20))
-            .pool_max_idle_per_host(0)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        &fresh_client
-    };
-
-    let mut req = client.get(&info.url).header("Range", range);
-    for (k, v) in &info.headers {
-        if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
-            req = req.header(k, v);
-        }
-    }
-    req.send().await
 }
 
 fn compute_upstream_range(range_header: Option<&str>) -> Option<String> {
@@ -1315,33 +1320,27 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
     };
     let buf = buffer_cache.get_or_create(&buffer_key, &info.mime).await;
     let range_str = format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
-    let Ok(resp) =
-        fetch_range_resilient(&ytm, &db, &settings, video_id, &mut info, &range_str, 2).await
+    let Ok(chunk) = fetch_range_bytes_resilient(
+        &ytm,
+        &db,
+        &settings,
+        video_id,
+        &mut info,
+        &range_str,
+        2,
+        None,
+    )
+    .await
     else {
         return;
     };
-    let status = resp.status();
+    let status = chunk.status;
     if !status.is_success() {
         return;
     }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| info.mime.clone());
-    let parsed_total = resp
-        .headers()
-        .get(reqwest::header::CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(parse_content_range_total_size);
-    let Ok(b) = resp.bytes().await else {
-        return;
-    };
-    let bytes = b.to_vec();
-    if bytes.is_empty() || !is_valid_audio_payload(&content_type, &bytes) {
-        return;
-    }
+    let content_type = chunk.content_type;
+    let parsed_total = chunk.total_size;
+    let bytes = chunk.bytes;
     let total_size = if status == reqwest::StatusCode::OK {
         Some(bytes.len() as u64)
     } else {
@@ -1773,5 +1772,44 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("bytes */32")
         );
+    }
+
+    #[test]
+    fn retryable_media_status_classification() {
+        for code in [403, 408, 429, 500, 502, 503, 504] {
+            assert!(
+                is_retryable_media_status(reqwest::StatusCode::from_u16(code).unwrap()),
+                "expected {code} to be retryable"
+            );
+        }
+        for code in [200, 206, 400, 401, 404, 416] {
+            assert!(
+                !is_retryable_media_status(reqwest::StatusCode::from_u16(code).unwrap()),
+                "expected {code} not to be retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_audio_payloads() {
+        assert!(is_valid_audio_payload("audio/mp4", &[0x00, 0x00, 0x00, 0x18]));
+        assert!(is_valid_audio_payload("audio/webm", &[0x1A, 0x45, 0xDF, 0xA3]));
+        assert!(is_valid_audio_payload(
+            "application/octet-stream",
+            &[0x4F, 0x67, 0x67, 0x53]
+        ));
+
+        assert!(!is_valid_audio_payload("text/html", b"hello"));
+        assert!(!is_valid_audio_payload("application/json", br#"{"err":1}"#));
+        assert!(!is_valid_audio_payload(
+            "application/vnd.apple.mpegurl",
+            b"#EXTM3U"
+        ));
+        assert!(!is_valid_audio_payload(
+            "audio/mp4",
+            b"<!DOCTYPE html><html>portal</html>"
+        ));
+        assert!(!is_valid_audio_payload("audio/mp4", b"<html>blocked</html>"));
+        assert!(!is_valid_audio_payload("audio/mp4", b"#EXTM3U\n#EXT-X-VERSION:3"));
     }
 }
