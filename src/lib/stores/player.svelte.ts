@@ -9,10 +9,46 @@ export type RepeatMode = "off" | "all" | "one";
 export type ConnectionState = "idle" | "reconnecting" | "error";
 
 const TARGET_LUFS = -14.0;
-const MAX_AUTO_RETRIES = 4;
-const RECOVERY_BACKOFF_MS = [600, 1500, 3000, 6000];
+const RECOVERY_BACKOFF_MS = [600, 1500, 3000, 6000, 10000, 15000];
 const INITIAL_LOAD_BACKOFF_MS = [800, 2000];
 const CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const PERMANENT_ERROR_PATTERNS = [
+  "invalid youtube video id",
+  "video unavailable",
+  "private video",
+  "file missing",
+  "media not found",
+  "unsupported manifest",
+];
+
+function isPermanentPlaybackError(reason: string): boolean {
+  const lower = reason.toLowerCase();
+  return PERMANENT_ERROR_PATTERNS.some((p) => lower.includes(p));
+}
+
+function computeRecoveryDelayMs(attempt: number): number {
+  const base =
+    RECOVERY_BACKOFF_MS[Math.min(Math.max(0, attempt - 1), RECOVERY_BACKOFF_MS.length - 1)] ??
+    15000;
+  return base + Math.round(base * 0.2 * Math.random());
+}
+
+function withQueryParams(baseUrl: string, params: Record<string, string>): string {
+  try {
+    const parsed = new URL(baseUrl);
+    parsed.searchParams.delete("retry");
+    parsed.searchParams.delete("hard_retry");
+    parsed.searchParams.delete("low_bw");
+    for (const [k, v] of Object.entries(params)) {
+      parsed.searchParams.set(k, v);
+    }
+    return parsed.toString();
+  } catch {
+    const [originPath] = baseUrl.split("?");
+    const qs = new URLSearchParams(params).toString();
+    return qs ? `${originPath}?${qs}` : originPath;
+  }
+}
 
 function generateCpn(): string {
   const bytes = new Uint8Array(16);
@@ -125,7 +161,7 @@ class PlayerStore {
 
   private scheduleRecovery(reason: string): void {
     const track = this.currentTrack;
-    if (!track || track.isLocal) {
+    if (!track || track.isLocal || isPermanentPlaybackError(reason)) {
       this.connectionState = "error";
       this.lastErrorMessage = reason;
       appStore.toast(`Playback error: ${reason}`, "warning");
@@ -139,16 +175,9 @@ class PlayerStore {
       return;
     }
 
-    if (this.autoRetryCount >= MAX_AUTO_RETRIES) {
-      this.connectionState = "error";
-      this.lastErrorMessage = reason;
-      appStore.toast("Playback paused — connection lost. Click Play to retry.", "warning");
-      return;
-    }
-
     const attempt = this.autoRetryCount + 1;
     this.autoRetryCount = attempt;
-    const delayMs = RECOVERY_BACKOFF_MS[attempt - 1] ?? 6000;
+    const delayMs = computeRecoveryDelayMs(attempt);
     const seq = this.playSeq;
     const resumeAt = this.pendingSeekSecs ?? this.currentTime;
     this.connectionState = "reconnecting";
@@ -181,22 +210,24 @@ class PlayerStore {
     let nextReason = reason;
 
     try {
-      const baseUrl = this.activeStream?.streamUrl;
-      if (attempt <= 2 && baseUrl) {
-        const softUrl = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}retry=${Date.now()}`;
-        await this.engine.loadAndPlay(softUrl, resumeAt);
-      } else if (attempt === 3 && baseUrl) {
-        const hardUrl = `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}hard_retry=${Date.now()}`;
-        await this.engine.loadAndPlay(hardUrl, resumeAt);
-      } else {
+      let baseUrl = this.activeStream?.streamUrl;
+      const shouldResolveFresh = !baseUrl || (attempt >= 3 && attempt % 3 === 0);
+      if (shouldResolveFresh) {
         const meta = await api.resolveStream(track.providerId);
         if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
         this.activeStream = meta;
         if (meta.durationMs && this.duration <= 0) {
           this.duration = meta.durationMs / 1000;
         }
-        await this.engine.loadAndPlay(meta.streamUrl, resumeAt);
+        baseUrl = meta.streamUrl;
       }
+
+      const targetUrl =
+        attempt <= 2
+          ? withQueryParams(baseUrl!, { retry: String(Date.now()) })
+          : withQueryParams(baseUrl!, { low_bw: "1", retry: String(Date.now()) });
+
+      await this.engine.loadAndPlay(targetUrl, resumeAt);
 
       if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
       this.loadedTrackId = track.id;
@@ -230,6 +261,17 @@ class PlayerStore {
 
     if (shouldRetry && seq === this.playSeq && this.currentTrack?.id === track.id) {
       this.scheduleRecovery(nextReason);
+    }
+  }
+
+  handleAppResume(): void {
+    const track = this.currentTrack;
+    if (!track || track.isLocal) return;
+    if (this.connectionState === "reconnecting" && this.loadingTrackId !== track.id) {
+      this.clearRetryTimer();
+      this.autoRetryCount = 0;
+      const resumeAt = this.pendingSeekSecs ?? this.currentTime;
+      void this.runRecoveryAttempt(track, 1, resumeAt, this.playSeq, "Resumed after wake");
     }
   }
 
@@ -695,9 +737,17 @@ class PlayerStore {
       }
     } catch (err) {
       if (seq === this.playSeq && this.currentTrack?.id === track.id) {
-        this.connectionState = "error";
-        this.lastErrorMessage = String(err);
-        appStore.toast(`Stream error: ${String(err)}`, "warning");
+        const errMsg = String(err) || "Connection unstable";
+        if (isPermanentPlaybackError(errMsg)) {
+          this.connectionState = "error";
+          this.lastErrorMessage = errMsg;
+          appStore.toast(`Stream error: ${errMsg}`, "warning");
+        } else {
+          if (this.loadingTrackId === track.id) {
+            this.loadingTrackId = null;
+          }
+          this.scheduleRecovery(errMsg);
+        }
       }
     } finally {
       if (seq === this.playSeq && this.loadingTrackId === track.id) {
@@ -977,6 +1027,27 @@ class PlayerStore {
 
   seek(seconds: number): void {
     this.currentTime = seconds;
+    if (
+      this.connectionState === "reconnecting" &&
+      this.currentTrack &&
+      !this.currentTrack.isLocal
+    ) {
+      this.pendingSeekSecs = seconds;
+      if (this.loadingTrackId !== this.currentTrack.id) {
+        this.clearRetryTimer();
+        void this.runRecoveryAttempt(
+          this.currentTrack,
+          1,
+          seconds,
+          this.playSeq,
+          "Seek during recovery"
+        );
+      }
+      this.syncMediaPositionState();
+      this.syncPresence();
+      this.scheduleQueueSave();
+      return;
+    }
     if (this.loadingTrackId === this.currentTrack?.id) {
       this.pendingSeekSecs = seconds;
       this.syncMediaPositionState();

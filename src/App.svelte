@@ -253,17 +253,24 @@
     const onOffline = () => {
       playerStore.handleNetworkOffline();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        playerStore.handleAppResume();
+      }
+    };
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       disposed = true;
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       unlisten?.();
       unlistenLocal?.();
       unlistenDownloads?.();
