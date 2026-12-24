@@ -1,5 +1,5 @@
 use std::error::Error as StdError;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use regex::Regex;
@@ -22,13 +22,19 @@ pub struct InnerTubeClient {
     pub http_fresh: Client,
     pub media_http: Client,
     pub media_http_fresh: Client,
+    pub dns: Arc<crate::net_dns::ResilientDnsResolver>,
     http_no_redirect: Client,
 }
 
 impl InnerTubeClient {
-    fn build_http_client(pooled: bool, follow_redirects: bool) -> Client {
+    fn build_http_client(
+        pooled: bool,
+        follow_redirects: bool,
+        dns: Arc<crate::net_dns::ResilientDnsResolver>,
+    ) -> Client {
         let mut builder = Client::builder()
             .user_agent(USER_AGENT)
+            .dns_resolver(dns)
             .connect_timeout(Duration::from_secs(12))
             .read_timeout(Duration::from_secs(20))
             .timeout(Duration::from_secs(35))
@@ -50,9 +56,13 @@ impl InnerTubeClient {
         builder.build().unwrap_or_else(|_| Client::new())
     }
 
-    fn build_media_client(pooled: bool) -> Client {
+    fn build_media_client(
+        pooled: bool,
+        dns: Arc<crate::net_dns::ResilientDnsResolver>,
+    ) -> Client {
         let mut builder = Client::builder()
             .user_agent(USER_AGENT)
+            .dns_resolver(dns)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(20))
             .tcp_keepalive(Duration::from_secs(20))
@@ -69,12 +79,14 @@ impl InnerTubeClient {
     }
 
     pub fn new() -> Self {
+        let dns = Arc::new(crate::net_dns::ResilientDnsResolver::new());
         Self {
-            http: Self::build_http_client(true, true),
-            http_fresh: Self::build_http_client(false, true),
-            media_http: Self::build_media_client(true),
-            media_http_fresh: Self::build_media_client(false),
-            http_no_redirect: Self::build_http_client(true, false),
+            http: Self::build_http_client(true, true, dns.clone()),
+            http_fresh: Self::build_http_client(false, true, dns.clone()),
+            media_http: Self::build_media_client(true, dns.clone()),
+            media_http_fresh: Self::build_media_client(false, dns.clone()),
+            http_no_redirect: Self::build_http_client(true, false, dns.clone()),
+            dns,
         }
     }
 
@@ -157,6 +169,9 @@ impl InnerTubeClient {
                 Ok(r) => r,
                 Err(e) => {
                     if attempt < 3 {
+                        if e.is_connect() || e.is_timeout() {
+                            self.dns.evict_host("music.youtube.com").await;
+                        }
                         continue;
                     }
                     return Err(AppError::Internal(format!(

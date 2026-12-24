@@ -7,6 +7,7 @@ mod local;
 mod lyrics;
 mod media_protocol;
 mod models;
+mod net_dns;
 mod presence;
 mod taskbar;
 mod tools;

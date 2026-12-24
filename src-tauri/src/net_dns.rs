@@ -1,0 +1,202 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use serde_json::Value;
+use tokio::sync::RwLock;
+
+const FRESH_TTL: Duration = Duration::from_secs(120);
+const STALE_TTL: Duration = Duration::from_secs(1800);
+const SYSTEM_DNS_TIMEOUT: Duration = Duration::from_secs(4);
+const DOH_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_CACHE_HOSTS: usize = 256;
+const DOH_ENDPOINTS: &[&str] = &["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"];
+
+struct CachedDnsEntry {
+    ips: Vec<IpAddr>,
+    fetched_at: Instant,
+}
+
+struct ResolverInner {
+    cache: RwLock<HashMap<String, CachedDnsEntry>>,
+    doh_client: reqwest::Client,
+}
+
+#[derive(Clone)]
+pub struct ResilientDnsResolver {
+    inner: Arc<ResolverInner>,
+}
+
+impl Default for ResilientDnsResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ResilientDnsResolver {
+    pub fn new() -> Self {
+        let doh_client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(DOH_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            inner: Arc::new(ResolverInner {
+                cache: RwLock::new(HashMap::new()),
+                doh_client,
+            }),
+        }
+    }
+
+    pub async fn evict_host(&self, host: &str) {
+        let key = host.to_ascii_lowercase();
+        let mut guard = self.inner.cache.write().await;
+        guard.remove(&key);
+    }
+
+    async fn store_cache(&self, key: String, ips: Vec<IpAddr>) {
+        let mut guard = self.inner.cache.write().await;
+        if guard.len() >= MAX_CACHE_HOSTS && !guard.contains_key(&key) {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, entry)| entry.fetched_at)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(
+            key,
+            CachedDnsEntry {
+                ips,
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+
+    async fn resolve_host(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+
+        let key = host.to_ascii_lowercase();
+        let stale_fallback = {
+            let guard = self.inner.cache.read().await;
+            if let Some(entry) = guard.get(&key) {
+                let age = entry.fetched_at.elapsed();
+                if age < FRESH_TTL {
+                    return Ok(entry.ips.clone());
+                }
+                if age < STALE_TTL {
+                    Some(entry.ips.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        // Primary: system DNS with a bounded timeout and IPv4-first ordering.
+        if let Ok(Ok(addrs)) =
+            tokio::time::timeout(SYSTEM_DNS_TIMEOUT, tokio::net::lookup_host((host, 0))).await
+        {
+            let mut ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
+            sort_ipv4_first(&mut ips);
+            if !ips.is_empty() {
+                self.store_cache(key, ips.clone()).await;
+                return Ok(ips);
+            }
+        }
+
+        // Fast path: reuse stale cached IPs during transient DNS outages.
+        if let Some(ips) = stale_fallback {
+            return Ok(ips);
+        }
+
+        // Emergency cold-cache fallback: IP-literal DoH (zero OS DNS lookups).
+        for endpoint in DOH_ENDPOINTS {
+            let url = format!("{endpoint}?name={host}&type=A");
+            let resp = self
+                .inner
+                .doh_client
+                .get(&url)
+                .header("Accept", "application/dns-json")
+                .send()
+                .await;
+            let Ok(resp) = resp else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(json) = resp.json::<Value>().await else {
+                continue;
+            };
+            let ips = parse_doh_a_records(&json);
+            if !ips.is_empty() {
+                self.store_cache(key, ips.clone()).await;
+                return Ok(ips);
+            }
+        }
+
+        Err(format!("DNS resolution failed for {host}"))
+    }
+}
+
+pub(crate) fn sort_ipv4_first(ips: &mut Vec<IpAddr>) {
+    let mut v4 = Vec::with_capacity(ips.len());
+    let mut v6 = Vec::new();
+    for ip in ips.drain(..) {
+        match ip {
+            IpAddr::V4(_) => {
+                if !v4.contains(&ip) {
+                    v4.push(ip);
+                }
+            }
+            IpAddr::V6(_) => {
+                if !v6.contains(&ip) {
+                    v6.push(ip);
+                }
+            }
+        }
+    }
+    ips.extend(v4);
+    ips.extend(v6);
+}
+
+pub(crate) fn parse_doh_a_records(json: &Value) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    if let Some(answers) = json.get("Answer").and_then(|v| v.as_array()) {
+        for entry in answers {
+            let rec_type = entry.get("type").and_then(|v| v.as_u64());
+            if matches!(rec_type, Some(1) | Some(28)) {
+                if let Some(data) = entry.get("data").and_then(|v| v.as_str()) {
+                    if let Ok(ip) = data.trim().parse::<IpAddr>() {
+                        ips.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    sort_ipv4_first(&mut ips);
+    ips
+}
+
+impl Resolve for ResilientDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let resolver = self.clone();
+        Box::pin(async move {
+            let ips = resolver
+                .resolve_host(&host)
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+            let addrs: Addrs = Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
+            Ok(addrs)
+        })
+    }
+}
