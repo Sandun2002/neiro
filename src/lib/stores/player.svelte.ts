@@ -99,6 +99,7 @@ class PlayerStore {
   private reportedStart = false;
   private reportedWatchtime = false;
   private queueSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private warmSecondTimer: ReturnType<typeof setTimeout> | null = null;
   private lastQueueSaveAt = 0;
   private queueRestored = false;
 
@@ -958,10 +959,24 @@ class PlayerStore {
   }
 
   private warmUpcomingTrack(): void {
+    if (this.warmSecondTimer !== null) {
+      clearTimeout(this.warmSecondTimer);
+      this.warmSecondTimer = null;
+    }
     if (!appStore.settings.prepareUpcoming) return;
     const next = this.queue[this.queueIndex + 1];
     if (next && !next.isLocal && next.providerId) {
       void api.warmStream(next.providerId).catch(() => {});
+    }
+    const next2 = this.queue[this.queueIndex + 2];
+    if (next2 && !next2.isLocal && next2.providerId) {
+      const seq = this.playSeq;
+      const secondId = next2.providerId;
+      this.warmSecondTimer = setTimeout(() => {
+        this.warmSecondTimer = null;
+        if (seq !== this.playSeq) return;
+        void api.warmStream(secondId).catch(() => {});
+      }, 1500);
     }
   }
 
@@ -1177,6 +1192,51 @@ class PlayerStore {
         this.syncMediaSessionPlayback();
         this.syncPresence();
         return;
+      }
+    }
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const candidate = this.queue[nextIdx];
+      if (candidate && !candidate.isLocal) {
+        const upcomingEntries: { idx: number; track: Track }[] = [];
+        for (let i = nextIdx; i < this.queue.length; i++) {
+          upcomingEntries.push({ idx: i, track: this.queue[i] });
+        }
+        if (this.repeat === "all") {
+          for (let i = 0; i < this.queueIndex; i++) {
+            upcomingEntries.push({ idx: i, track: this.queue[i] });
+          }
+        }
+        const remoteIds = upcomingEntries
+          .filter((e) => !e.track.isLocal && e.track.providerId)
+          .map((e) => e.track.providerId);
+        let cachedSet = new Set<string>();
+        if (remoteIds.length > 0) {
+          try {
+            const avail = await api.checkCachedTracks(remoteIds);
+            cachedSet = new Set(avail);
+          } catch {
+            // Treat as none cached if IPC fails
+          }
+        }
+        const playable = upcomingEntries.find(
+          (e) => e.track.isLocal || cachedSet.has(e.track.providerId)
+        );
+        if (!playable) {
+          if (fromEnded) {
+            this.finalizeCurrentTrackPlay(true);
+          }
+          this.isPlaying = false;
+          this.connectionState = "idle";
+          this.syncMediaSessionPlayback();
+          this.syncPresence();
+          appStore.toast("Offline — no cached tracks remaining in queue", "info");
+          return;
+        }
+        if (playable.idx !== nextIdx) {
+          nextIdx = playable.idx;
+          appStore.toast("Offline — skipped to next cached track", "info");
+        }
       }
     }
 

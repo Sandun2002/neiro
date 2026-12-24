@@ -225,6 +225,19 @@ impl AudioBufferCache {
         has_incomplete
     }
 
+    pub async fn has_complete_video(&self, video_id: &str) -> bool {
+        let guard = self.entries.read().await;
+        for (k, buf) in &guard.0 {
+            if key_matches_video(k, video_id) {
+                let state = buf.inner.read().await;
+                if state.complete && !state.data.is_empty() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub async fn remove(&self, key: &str) {
         let mut guard = self.entries.write().await;
         if let Some(removed) = guard.0.remove(key) {

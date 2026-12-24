@@ -242,6 +242,7 @@ pub fn run() {
             commands::player_warm_stream,
             commands::cache_get_stats,
             commands::cache_clear,
+            commands::cache_check_available,
             commands::ytm_report_playback,
             commands::ytm_account_status,
             commands::ytm_open_signin,

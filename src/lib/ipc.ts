@@ -239,6 +239,8 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
     case "cache_get_stats":
     case "cache_clear":
       return { totalBytes: 0, trackCount: 0 } as T;
+    case "cache_check_available":
+      return [] as T;
     case "queue_get":
       return null as T;
     case "queue_save":
@@ -319,6 +321,8 @@ export const api = {
   warmStream: (videoId: string) => call<void>("player_warm_stream", { videoId }),
   getCacheStats: () => call<AudioCacheStats>("cache_get_stats"),
   clearAudioCache: () => call<AudioCacheStats>("cache_clear"),
+  checkCachedTracks: (videoIds: string[]) =>
+    call<string[]>("cache_check_available", { videoIds }),
   reportYtmPlayback: (
     videoId: string,
     event: "start" | "watchtime",

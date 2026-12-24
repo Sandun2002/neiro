@@ -420,6 +420,42 @@ pub async fn cache_clear(disk_cache: State<'_, DiskAudioCache>) -> AppResult<Aud
 }
 
 #[tauri::command]
+pub async fn cache_check_available(
+    db: State<'_, Database>,
+    disk_cache: State<'_, DiskAudioCache>,
+    buffer_cache: State<'_, crate::media_protocol::AudioBufferCache>,
+    video_ids: Vec<String>,
+) -> AppResult<Vec<String>> {
+    let settings = db.get_settings().unwrap_or_default();
+    let account = db.get_ytm_account_status().unwrap_or_default();
+    let expect_premium = crate::audio_cache::expects_premium_stream(&settings, &account);
+    let mut available = Vec::new();
+    for id in video_ids {
+        if id.is_empty() {
+            continue;
+        }
+        if let Ok(Some(local_path)) = db.resolve_media_path(&id) {
+            if local_path.exists() {
+                available.push(id);
+                continue;
+            }
+        }
+        if buffer_cache.has_complete_video(&id).await {
+            available.push(id);
+            continue;
+        }
+        if disk_cache
+            .lookup(&id, &settings.ytm_audio_quality, expect_premium)
+            .await
+            .is_some()
+        {
+            available.push(id);
+        }
+    }
+    Ok(available)
+}
+
+#[tauri::command]
 pub async fn ytm_report_playback(
     db: State<'_, Database>,
     ytm: State<'_, YtMusicService>,
