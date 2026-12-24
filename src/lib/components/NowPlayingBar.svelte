@@ -15,25 +15,45 @@
   let outputMenuOpen = $state(false);
   let outputDevices = $state<{ deviceId: string; label: string }[]>([]);
   let outputMenuEl = $state<HTMLElement | null>(null);
+  let sleepMenuOpen = $state(false);
+  let sleepMenuEl = $state<HTMLElement | null>(null);
+
+  const sleepBadgeLabel = $derived(
+    playerStore.sleepTimerMode === "end_of_track"
+      ? "End"
+      : playerStore.sleepTimerMode === "minutes"
+        ? playerStore.sleepTimerRemainingSecs >= 60
+          ? `${Math.ceil(playerStore.sleepTimerRemainingSecs / 60)}m`
+          : `${playerStore.sleepTimerRemainingSecs}s`
+        : null
+  );
 
   async function toggleOutputMenu() {
     if (outputMenuOpen) {
       outputMenuOpen = false;
       return;
     }
+    sleepMenuOpen = false;
     outputDevices = await playerStore.engine.listOutputDevices();
     outputMenuOpen = true;
   }
 
   $effect(() => {
-    if (!outputMenuOpen) return;
+    if (!outputMenuOpen && !sleepMenuOpen) return;
     const onDown = (e: PointerEvent) => {
-      if (outputMenuEl && !outputMenuEl.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (outputMenuOpen && outputMenuEl && !outputMenuEl.contains(target)) {
         outputMenuOpen = false;
+      }
+      if (sleepMenuOpen && sleepMenuEl && !sleepMenuEl.contains(target)) {
+        sleepMenuOpen = false;
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") outputMenuOpen = false;
+      if (e.key === "Escape") {
+        outputMenuOpen = false;
+        sleepMenuOpen = false;
+      }
     };
     window.addEventListener("pointerdown", onDown);
     window.addEventListener("keydown", onKey);
@@ -382,6 +402,66 @@
     >
       <Icon name="sliders" size={16} />
     </button>
+
+    <div class="relative" bind:this={sleepMenuEl}>
+      <button
+        type="button"
+        onclick={() => {
+          outputMenuOpen = false;
+          sleepMenuOpen = !sleepMenuOpen;
+        }}
+        class="h-8 px-1.5 min-w-8 flex items-center justify-center gap-1 rounded-lg transition {playerStore.sleepTimerMode !== 'off' || sleepMenuOpen
+          ? 'text-[var(--fg-0)] bg-white/[0.1]'
+          : 'text-[var(--fg-1)] hover:text-[var(--fg-0)] hover:bg-white/[0.06]'}"
+        title="Sleep Timer"
+        aria-label="Sleep Timer"
+      >
+        <Icon name="clock" size={15} />
+        {#if sleepBadgeLabel}
+          <span class="font-mono-num text-[10px] font-semibold text-[var(--accent)] leading-none">
+            {sleepBadgeLabel}
+          </span>
+        {/if}
+      </button>
+
+      {#if sleepMenuOpen}
+        <div
+          class="absolute bottom-10 right-0 z-50 w-44 p-1.5 rounded-xl bg-[var(--bg-2)]/95 backdrop-blur-2xl border border-white/[0.1] shadow-2xl space-y-0.5"
+        >
+          <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-2)]">
+            Sleep Timer
+          </div>
+          {#each [
+            { label: "Off", mode: "off" as const, minutes: 0 },
+            { label: "End of track", mode: "end_of_track" as const, minutes: 0 },
+            { label: "15 min", mode: "minutes" as const, minutes: 15 },
+            { label: "30 min", mode: "minutes" as const, minutes: 30 },
+            { label: "45 min", mode: "minutes" as const, minutes: 45 },
+            { label: "60 min", mode: "minutes" as const, minutes: 60 },
+          ] as preset (preset.label)}
+            {@const isSelected =
+              preset.mode === "off"
+                ? playerStore.sleepTimerMode === "off"
+                : preset.mode === "end_of_track"
+                  ? playerStore.sleepTimerMode === "end_of_track"
+                  : false}
+            <button
+              type="button"
+              onclick={() => {
+                sleepMenuOpen = false;
+                playerStore.setSleepTimer(preset.mode, preset.minutes);
+              }}
+              class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 hover:bg-white/[0.08] text-[var(--fg-0)] transition"
+            >
+              <span>{preset.label}</span>
+              {#if isSelected}
+                <Icon name="check" size={13} class="text-[var(--accent)] shrink-0" />
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
 
     <div class="flex items-center gap-1.5 ml-1">
       <div class="relative" bind:this={outputMenuEl}>

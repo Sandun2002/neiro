@@ -7,6 +7,7 @@ import { libraryStore } from "./library.svelte";
 
 export type RepeatMode = "off" | "all" | "one";
 export type ConnectionState = "idle" | "reconnecting" | "error";
+export type SleepTimerMode = "off" | "end_of_track" | "minutes";
 
 const TARGET_LUFS = -14.0;
 const RECOVERY_BACKOFF_MS = [600, 1500, 3000, 6000, 10000, 15000];
@@ -77,8 +78,12 @@ class PlayerStore {
   lastErrorMessage = $state<string | null>(null);
   shuffle = $state(false);
   repeat = $state<RepeatMode>("off");
+  sleepTimerMode = $state<SleepTimerMode>("off");
+  sleepTimerRemainingSecs = $state(0);
 
   activeSourceKey = $state<string | null>(null);
+  private sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
+  private sleepTimerDeadlineMs = 0;
   private currentTrackLufs: number | null = null;
   private loudnessSamples: number[] = [];
   private loudnessSavedForTrack: string | null = null;
@@ -149,6 +154,16 @@ class PlayerStore {
     };
     this.engine.onEnded = () => {
       this.clearRetryTimer();
+      if (this.sleepTimerMode === "end_of_track") {
+        this.setSleepTimer("off");
+        this.finalizeCurrentTrackPlay(true);
+        this.engine.pause();
+        this.isPlaying = false;
+        this.syncMediaSessionPlayback();
+        this.syncPresence();
+        appStore.toast("Sleep timer paused playback", "info");
+        return;
+      }
       const upcoming = this.getUpcomingTrack();
       if (
         this.repeat !== "one" &&
@@ -257,6 +272,7 @@ class PlayerStore {
 
     if (
       crossfadeSecs > 0 &&
+      this.sleepTimerMode !== "end_of_track" &&
       remaining <= crossfadeSecs &&
       this.engine.preloadedTrackId === upcoming.track.id
     ) {
@@ -320,6 +336,52 @@ class PlayerStore {
     } finally {
       this.handoffInProgress = false;
     }
+  }
+
+  setSleepTimer(mode: SleepTimerMode, minutes = 0): void {
+    if (this.sleepTimerInterval !== null) {
+      clearInterval(this.sleepTimerInterval);
+      this.sleepTimerInterval = null;
+    }
+    this.sleepTimerMode = mode;
+    this.sleepTimerDeadlineMs = 0;
+    this.sleepTimerRemainingSecs = 0;
+
+    if (mode !== "minutes" || minutes <= 0) {
+      this.engine.setVolume(appStore.settings.volume, appStore.settings.muted);
+      if (mode === "end_of_track") {
+        appStore.toast("Sleep timer set for end of track", "info");
+      }
+      return;
+    }
+
+    const totalSecs = Math.round(minutes * 60);
+    this.sleepTimerDeadlineMs = Date.now() + totalSecs * 1000;
+    this.sleepTimerRemainingSecs = totalSecs;
+    appStore.toast(`Sleep timer set for ${minutes} min`, "info");
+
+    this.sleepTimerInterval = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((this.sleepTimerDeadlineMs - Date.now()) / 1000));
+      this.sleepTimerRemainingSecs = remaining;
+
+      if (remaining > 0 && remaining <= 10) {
+        const scaled = (remaining / 10) * appStore.settings.volume;
+        this.engine.setVolume(scaled, appStore.settings.muted);
+      } else if (remaining <= 0) {
+        if (this.sleepTimerInterval !== null) {
+          clearInterval(this.sleepTimerInterval);
+          this.sleepTimerInterval = null;
+        }
+        this.sleepTimerMode = "off";
+        this.sleepTimerDeadlineMs = 0;
+        this.sleepTimerRemainingSecs = 0;
+        this.clearRetryTimer();
+        this.connectionState = "idle";
+        this.engine.pause();
+        this.engine.setVolume(appStore.settings.volume, appStore.settings.muted);
+        appStore.toast("Sleep timer paused playback", "info");
+      }
+    }, 1000);
   }
 
   private clearRetryTimer(): void {
