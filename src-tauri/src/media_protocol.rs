@@ -2400,4 +2400,71 @@ mod tests {
         assert!(!is_valid_audio_payload("audio/mp4", b"<html>blocked</html>"));
         assert!(!is_valid_audio_payload("audio/mp4", b"#EXTM3U\n#EXT-X-VERSION:3"));
     }
+
+    #[test]
+    fn test_next_adaptive_chunk_bytes_grows_and_shrinks_within_bounds() {
+        // Fast download doubles up to MAX_BG_CHUNK_BYTES (512 KiB)
+        assert_eq!(
+            next_adaptive_chunk_bytes(128 * 1024, 500, true),
+            256 * 1024
+        );
+        assert_eq!(
+            next_adaptive_chunk_bytes(MAX_BG_CHUNK_BYTES, 200, true),
+            MAX_BG_CHUNK_BYTES
+        );
+        // Mid-speed stays steady
+        assert_eq!(
+            next_adaptive_chunk_bytes(256 * 1024, 2_500, true),
+            256 * 1024
+        );
+        // Slow or failed download halves down to MIN_BG_CHUNK_BYTES (64 KiB)
+        assert_eq!(
+            next_adaptive_chunk_bytes(512 * 1024, 5_000, true),
+            256 * 1024
+        );
+        assert_eq!(
+            next_adaptive_chunk_bytes(128 * 1024, 1_000, false),
+            64 * 1024
+        );
+        assert_eq!(
+            next_adaptive_chunk_bytes(MIN_BG_CHUNK_BYTES, 1_000, false),
+            MIN_BG_CHUNK_BYTES
+        );
+    }
+
+    #[test]
+    fn test_seek_cache_only_accepts_non_empty_within_cap() {
+        let mut state = TrackBufferState {
+            video_id: "vid12345678".to_string(),
+            data: Vec::new(),
+            total_size: Some(16 * 1024 * 1024),
+            mime: "audio/webm".to_string(),
+            complete: false,
+            failed: false,
+            downloading: false,
+            seek_cache: HashMap::new(),
+            seek_cache_order: VecDeque::new(),
+        };
+
+        // Empty chunk ignored
+        state.insert_seek_chunk(0, "audio/webm".into(), None, Vec::new());
+        assert!(state.seek_cache.is_empty());
+
+        // Oversized chunk ignored
+        state.insert_seek_chunk(
+            0,
+            "audio/webm".into(),
+            None,
+            vec![1u8; MAX_SEEK_CACHE_BYTES + 1],
+        );
+        assert!(state.seek_cache.is_empty());
+
+        // Normal chunks inserted and evicted cleanly at MAX_SEEK_CACHE_CHUNKS
+        for i in 0..6u64 {
+            state.insert_seek_chunk(i * 1024, "audio/webm".into(), None, vec![i as u8; 512]);
+        }
+        assert_eq!(state.seek_cache.len(), MAX_SEEK_CACHE_CHUNKS);
+        assert!(!state.seek_cache.contains_key(&0));
+        assert!(state.seek_cache.contains_key(&(5 * 1024)));
+    }
 }

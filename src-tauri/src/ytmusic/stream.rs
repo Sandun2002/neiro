@@ -1046,4 +1046,37 @@ mod tests {
         .unwrap();
         assert_eq!(res.video_id, "xyz987uvw65");
     }
+
+    #[test]
+    fn test_low_quality_prefers_under_75_kbps() {
+        let formats = vec![
+            json!({
+                "itag": 249,
+                "mimeType": "audio/webm; codecs=\"opus\"",
+                "averageBitrate": 50000,
+                "url": "https://example.com/50k"
+            }),
+            json!({
+                "itag": 140,
+                "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                "averageBitrate": 130000,
+                "url": "https://example.com/130k"
+            }),
+            json!({
+                "itag": 141,
+                "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                "averageBitrate": 256000,
+                "url": "https://example.com/256k"
+            }),
+        ];
+
+        let chosen_low = select_best_audio_format(&formats, "low").unwrap();
+        assert_eq!(chosen_low["itag"].as_u64(), Some(249));
+
+        let chosen_normal = select_best_audio_format(&formats, "normal").unwrap();
+        assert_eq!(chosen_normal["itag"].as_u64(), Some(140));
+
+        let chosen_best = select_best_audio_format(&formats, "best_premium").unwrap();
+        assert_eq!(chosen_best["itag"].as_u64(), Some(141));
+    }
 }

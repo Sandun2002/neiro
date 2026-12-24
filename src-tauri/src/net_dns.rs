@@ -200,3 +200,54 @@ impl Resolve for ResilientDnsResolver {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn test_sort_ipv4_first_orders_v4_before_v6_and_dedups() {
+        let v6_a = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let v4_a = IpAddr::V4(Ipv4Addr::new(142, 250, 190, 78));
+        let v4_b = IpAddr::V4(Ipv4Addr::new(172, 217, 16, 46));
+        let mut ips = vec![v6_a, v4_a, v6_a, v4_b, v4_a];
+        sort_ipv4_first(&mut ips);
+        assert_eq!(ips, vec![v4_a, v4_b, v6_a]);
+    }
+
+    #[test]
+    fn test_parse_doh_a_records_extracts_valid_ips() {
+        let payload = serde_json::json!({
+            "Answer": [
+                { "type": 5, "data": "music.youtube.com.cdn.example." },
+                { "type": 28, "data": "2607:f8b0:4005:805::200e" },
+                { "type": 1, "data": "142.250.190.78" },
+                { "type": 1, "data": "not-an-ip" },
+                { "type": 1, "data": "142.250.190.78" }
+            ]
+        });
+        let ips = parse_doh_a_records(&payload);
+        assert_eq!(ips.len(), 2);
+        assert!(ips[0].is_ipv4());
+        assert_eq!(ips[0], "142.250.190.78".parse::<IpAddr>().unwrap());
+        assert!(ips[1].is_ipv6());
+        assert_eq!(ips[1], "2607:f8b0:4005:805::200e".parse::<IpAddr>().unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_cache_returns_fresh_and_evicts_host() {
+        let resolver = ResilientDnsResolver::new();
+        let ip: IpAddr = "142.250.190.78".parse().unwrap();
+        resolver
+            .store_cache("music.youtube.com".to_string(), vec![ip])
+            .await;
+
+        let hit = resolver.resolve_host("MUSIC.YOUTUBE.COM").await.unwrap();
+        assert_eq!(hit, vec![ip]);
+
+        resolver.evict_host("Music.YouTube.com").await;
+        let guard = resolver.inner.cache.read().await;
+        assert!(!guard.contains_key("music.youtube.com"));
+    }
+}
