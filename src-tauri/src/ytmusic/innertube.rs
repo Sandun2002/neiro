@@ -19,6 +19,9 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 pub struct InnerTubeClient {
     pub http: Client,
+    pub http_fresh: Client,
+    pub media_http: Client,
+    pub media_http_fresh: Client,
     http_no_redirect: Client,
 }
 
@@ -26,10 +29,10 @@ impl InnerTubeClient {
     fn build_http_client(pooled: bool, follow_redirects: bool) -> Client {
         let mut builder = Client::builder()
             .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(8))
-            .read_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(20))
-            .tcp_keepalive(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(12))
+            .read_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(35))
+            .tcp_keepalive(Duration::from_secs(20))
             .http2_keep_alive_interval(Some(Duration::from_secs(15)))
             .http2_keep_alive_timeout(Duration::from_secs(10))
             .http2_keep_alive_while_idle(true);
@@ -39,7 +42,25 @@ impl InnerTubeClient {
         }
 
         if pooled {
-            builder = builder.pool_idle_timeout(Duration::from_secs(15));
+            builder = builder.pool_idle_timeout(Duration::from_secs(30));
+        } else {
+            builder = builder.pool_max_idle_per_host(0);
+        }
+
+        builder.build().unwrap_or_else(|_| Client::new())
+    }
+
+    fn build_media_client(pooled: bool) -> Client {
+        let mut builder = Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(20))
+            .no_gzip()
+            .no_brotli();
+
+        if pooled {
+            builder = builder.pool_idle_timeout(Duration::from_secs(45));
         } else {
             builder = builder.pool_max_idle_per_host(0);
         }
@@ -50,6 +71,9 @@ impl InnerTubeClient {
     pub fn new() -> Self {
         Self {
             http: Self::build_http_client(true, true),
+            http_fresh: Self::build_http_client(false, true),
+            media_http: Self::build_media_client(true),
+            media_http_fresh: Self::build_media_client(false),
             http_no_redirect: Self::build_http_client(true, false),
         }
     }
@@ -97,14 +121,17 @@ impl InnerTubeClient {
             None
         };
 
-        for attempt in 0..3 {
-            let fresh_client;
+        let mut retry_after_override: Option<Duration> = None;
+
+        for attempt in 0..4u32 {
             let client = if attempt == 0 {
                 &self.http
             } else {
-                tokio::time::sleep(Duration::from_millis(250 * attempt as u64)).await;
-                fresh_client = Self::build_http_client(false, true);
-                &fresh_client
+                let delay = retry_after_override
+                    .take()
+                    .unwrap_or_else(|| Duration::from_millis(retry_backoff_ms(attempt)));
+                tokio::time::sleep(delay).await;
+                &self.http_fresh
             };
 
             let mut req = client
@@ -129,7 +156,7 @@ impl InnerTubeClient {
             let resp = match req.json(&body).send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    if attempt < 2 {
+                    if attempt < 3 {
                         continue;
                     }
                     return Err(AppError::Internal(format!(
@@ -140,10 +167,23 @@ impl InnerTubeClient {
             };
 
             let status = resp.status();
+            if is_retryable_status(status) && attempt < 3 {
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    retry_after_override = resp
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .filter(|&secs| secs <= 5)
+                        .map(Duration::from_secs);
+                }
+                continue;
+            }
+
             let text = match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {
-                    if attempt < 2 {
+                    if attempt < 3 {
                         continue;
                     }
                     return Err(AppError::Internal(format!(
@@ -152,10 +192,6 @@ impl InnerTubeClient {
                     )));
                 }
             };
-
-            if matches!(status.as_u16(), 502..=504) && attempt < 2 {
-                continue;
-            }
 
             if !status.is_success() {
                 return Err(AppError::Internal(format!(
@@ -686,6 +722,20 @@ impl InnerTubeClient {
             .and_then(|shelf| runs_text(&shelf["description"]));
 
         Ok(text.filter(|t| !t.trim().is_empty()))
+    }
+}
+
+pub(crate) fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+pub(crate) fn retry_backoff_ms(attempt: u32) -> u64 {
+    match attempt {
+        0 => 0,
+        1 => 350,
+        2 => 900,
+        3 => 2000,
+        _ => 4000,
     }
 }
 
@@ -2058,5 +2108,32 @@ mod tests {
         assert_eq!(res.tracks[0].id, "ysSxxIqKNN0");
         assert_eq!(res.tracks[0].title, "New Divide");
         assert_eq!(res.tracks[0].artists[0].name, "Linkin Park");
+    }
+
+    #[test]
+    fn retryable_status_classification() {
+        for code in [408, 429, 500, 502, 503, 504] {
+            assert!(
+                is_retryable_status(reqwest::StatusCode::from_u16(code).unwrap()),
+                "expected {code} to be retryable"
+            );
+        }
+        for code in [200, 400, 401, 403, 404] {
+            assert!(
+                !is_retryable_status(reqwest::StatusCode::from_u16(code).unwrap()),
+                "expected {code} not to be retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_backoff_increases_and_caps() {
+        assert_eq!(retry_backoff_ms(1), 350);
+        assert_eq!(retry_backoff_ms(2), 900);
+        assert_eq!(retry_backoff_ms(3), 2000);
+        assert!(retry_backoff_ms(1) < retry_backoff_ms(2));
+        assert!(retry_backoff_ms(2) < retry_backoff_ms(3));
+        assert!(retry_backoff_ms(3) <= 4000);
+        assert_eq!(retry_backoff_ms(10), 4000);
     }
 }
