@@ -322,6 +322,7 @@ class PlayerStore {
       }
       this.syncWithSettings();
       this.syncMediaSessionMetadata();
+      this.isPlaying = true;
       this.syncMediaSessionPlayback();
       this.syncPresence();
       this.scheduleQueueSave();
@@ -377,7 +378,7 @@ class PlayerStore {
         this.sleepTimerRemainingSecs = 0;
         this.clearRetryTimer();
         this.connectionState = "idle";
-        this.engine.pause();
+        this.engine.pause(true);
         this.engine.setVolume(appStore.settings.volume, appStore.settings.muted);
         appStore.toast("Sleep timer paused playback", "info");
       }

@@ -790,6 +790,7 @@ export class AudioEngine {
     this.lastWatchdogTime = -1;
     this.lastBufferedEnd = this.bufferedEnd;
     this.stallNudgeAttempted = false;
+    this.onStateChange?.(true);
     return true;
   }
 
@@ -962,11 +963,16 @@ export class AudioEngine {
     }
   }
 
-  pause(): void {
+  pause(immediate = false): void {
     const seq = ++this.loadSeq;
     this.clearPauseTimer();
+    this.clearCrossfadeCleanup();
     this.clearStallWatchdog();
-    if (this.ctx && this.gainNode && !this.audio.paused) {
+    if (!this.standbyDeck.audio.paused) {
+      this.resetDeckElement(this.standbyDeck);
+      this.restoreDeckGainsInstant();
+    }
+    if (!immediate && this.ctx && this.gainNode && !this.audio.paused) {
       this.rampGain(0, 0.025);
       this.pauseTimer = setTimeout(() => {
         this.pauseTimer = null;
