@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::Client;
 use serde_json::{json, Value};
 use tokio::process::Command;
-use tokio::sync::RwLock;
+use tokio::sync::{broadcast, RwLock};
 use url::Url;
 
 use crate::error::{AppError, AppResult};
@@ -54,9 +56,115 @@ pub fn clear_auth_cooldown() {
     AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
 }
 
+type InFlightMap = HashMap<String, broadcast::Sender<Result<StreamInfo, String>>>;
+
 #[derive(Default)]
 pub struct StreamCache {
     entries: RwLock<HashMap<String, StreamInfo>>,
+    in_flight: StdMutex<InFlightMap>,
+}
+
+struct InFlightGuard<'a> {
+    cache: &'a StreamCache,
+    key: String,
+    tx: broadcast::Sender<Result<StreamInfo, String>>,
+    removed: bool,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn finish(&mut self, result: &AppResult<StreamInfo>) {
+        if !self.removed {
+            let mut guard = self
+                .cache
+                .in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(&self.key);
+            self.removed = true;
+        }
+        let payload = match result {
+            Ok(info) => Ok(info.clone()),
+            Err(err) => Err(err.to_string()),
+        };
+        let _ = self.tx.send(payload);
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.removed {
+            let mut guard = self
+                .cache
+                .in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(&self.key);
+            self.removed = true;
+        }
+    }
+}
+
+pub(crate) async fn resolve_with_coalescing<F, Fut>(
+    cache: &StreamCache,
+    key: &str,
+    resolver: F,
+) -> AppResult<StreamInfo>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = AppResult<StreamInfo>>,
+{
+    let mut resolver = Some(resolver);
+
+    loop {
+        if let Some(hit) = cache.get(key).await {
+            return Ok(hit);
+        }
+
+        enum FlightRole {
+            Leader(broadcast::Sender<Result<StreamInfo, String>>),
+            Follower(broadcast::Receiver<Result<StreamInfo, String>>),
+        }
+
+        let role = {
+            let mut guard = cache.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.get(key) {
+                FlightRole::Follower(existing.subscribe())
+            } else {
+                let (tx, _) = broadcast::channel(1);
+                guard.insert(key.to_string(), tx.clone());
+                FlightRole::Leader(tx)
+            }
+        };
+
+        match role {
+            FlightRole::Leader(tx) => {
+                let Some(f) = resolver.take() else {
+                    let mut guard = cache.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.remove(key);
+                    return Err(AppError::Internal("stream resolution cancelled".into()));
+                };
+
+                let mut inflight_guard = InFlightGuard {
+                    cache,
+                    key: key.to_string(),
+                    tx,
+                    removed: false,
+                };
+                let result = f().await;
+                inflight_guard.finish(&result);
+                return result;
+            }
+            FlightRole::Follower(mut rx) => match rx.recv().await {
+                Ok(Ok(info)) => return Ok(info),
+                Ok(Err(msg)) => return Err(AppError::Internal(msg)),
+                Err(broadcast::error::RecvError::Closed)
+                | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Leader was cancelled before sending; loop to become the new leader.
+                    continue;
+                }
+            },
+        }
+    }
 }
 
 impl StreamCache {
@@ -114,6 +222,7 @@ pub fn validate_video_id(video_id: &str) -> AppResult<()> {
 
 pub async fn resolve_stream(
     http: &Client,
+    http_fresh: &Client,
     cache: &StreamCache,
     video_id: &str,
     quality: &str,
@@ -133,46 +242,50 @@ pub async fn resolve_stream(
         }
     }
 
-    // Fast native tier (~200ms) for anonymous or non-premium requests
-    if !with_account || quality != "best_premium" {
-        if let Ok(info) = try_native_android_vr(http, video_id, quality).await {
-            let store_key = format!("{video_id}:{quality}:false");
-            cache.put(store_key, info.clone()).await;
-            return Ok(info);
-        }
-    }
-
-    // Primary Premium / resilient tier via on-demand yt-dlp (exits immediately)
-    match resolve_via_ytdlp(video_id, quality, cookies, with_account).await {
-        Ok(info) => {
-            let in_cooldown =
-                Utc::now().timestamp_millis() < AUTH_YTDLP_COOLDOWN_UNTIL_MS.load(Ordering::Relaxed);
-            if info.resolved_with_account {
-                if quality != "best_premium" || info.is_premium_stream || !in_cooldown {
-                    cache
-                        .put(format!("{video_id}:{quality}:true"), info.clone())
-                        .await;
-                }
-            } else {
-                cache
-                    .put(format!("{video_id}:{quality}:false"), info.clone())
-                    .await;
-            }
-            Ok(info)
-        }
-        Err(ytdlp_err) => {
-            if let Ok(info) = try_native_android_vr(http, video_id, quality).await {
+    resolve_with_coalescing(cache, &cache_key, || async {
+        // Fast native tier (~200ms) for anonymous or non-premium requests
+        if !with_account || quality != "best_premium" {
+            if let Ok(info) = try_native_android_vr(http, http_fresh, video_id, quality).await {
                 let store_key = format!("{video_id}:{quality}:false");
                 cache.put(store_key, info.clone()).await;
                 return Ok(info);
             }
-            Err(ytdlp_err)
         }
-    }
+
+        // Primary Premium / resilient tier via on-demand yt-dlp (exits immediately)
+        match resolve_via_ytdlp(video_id, quality, cookies, with_account).await {
+            Ok(info) => {
+                let in_cooldown = Utc::now().timestamp_millis()
+                    < AUTH_YTDLP_COOLDOWN_UNTIL_MS.load(Ordering::Relaxed);
+                if info.resolved_with_account {
+                    if quality != "best_premium" || info.is_premium_stream || !in_cooldown {
+                        cache
+                            .put(format!("{video_id}:{quality}:true"), info.clone())
+                            .await;
+                    }
+                } else {
+                    cache
+                        .put(format!("{video_id}:{quality}:false"), info.clone())
+                        .await;
+                }
+                Ok(info)
+            }
+            Err(ytdlp_err) => {
+                if let Ok(info) = try_native_android_vr(http, http_fresh, video_id, quality).await {
+                    let store_key = format!("{video_id}:{quality}:false");
+                    cache.put(store_key, info.clone()).await;
+                    return Ok(info);
+                }
+                Err(ytdlp_err)
+            }
+        }
+    })
+    .await
 }
 
 async fn try_native_android_vr(
     http: &Client,
+    http_fresh: &Client,
     video_id: &str,
     quality: &str,
 ) -> AppResult<StreamInfo> {
@@ -195,27 +308,61 @@ async fn try_native_android_vr(
         }
     });
 
-    let resp = http
-        .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
-        .header("Content-Type", "application/json")
-        .header("X-YouTube-Client-Name", "28")
-        .header("X-YouTube-Client-Version", "1.60.19")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| AppError::Internal(format!("native player request failed: {e}")))?;
+    let mut data: Option<Value> = None;
+    let mut last_err = AppError::Internal("native player request failed".into());
 
-    if !resp.status().is_success() {
-        return Err(AppError::Internal(format!(
-            "native player HTTP {}",
-            resp.status()
-        )));
+    for attempt in 0..2u32 {
+        let client = if attempt == 0 {
+            http
+        } else {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            http_fresh
+        };
+
+        let attempt_res = tokio::time::timeout(Duration::from_secs(10), async {
+            let resp = client
+                .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
+                .header("Content-Type", "application/json")
+                .header("X-YouTube-Client-Name", "28")
+                .header("X-YouTube-Client-Version", "1.60.19")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| AppError::Internal(format!("native player request failed: {e}")))?;
+
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(AppError::Internal(format!("native player HTTP {status}")));
+            }
+
+            resp.json::<Value>()
+                .await
+                .map_err(|e| AppError::Internal(format!("native player json error: {e}")))
+        })
+        .await;
+
+        match attempt_res {
+            Ok(Ok(parsed)) => {
+                data = Some(parsed);
+                break;
+            }
+            Ok(Err(err)) => {
+                let retryable = is_transient_network_error(&err.to_string());
+                last_err = err;
+                if !retryable || attempt == 1 {
+                    return Err(last_err);
+                }
+            }
+            Err(_) => {
+                last_err = AppError::Internal("native player request timed out after 10s".into());
+                if attempt == 1 {
+                    return Err(last_err);
+                }
+            }
+        }
     }
 
-    let data: Value = resp
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("native player json error: {e}")))?;
+    let data = data.ok_or(last_err)?;
 
     let formats = data["streamingData"]["adaptiveFormats"]
         .as_array()
@@ -347,12 +494,14 @@ async fn resolve_via_ytdlp(
             let mut triggered_cooldown = false;
 
             // Attempt 1: web_music + web_safari with missing_pot so yt-dlp exposes 141/774 Premium streams.
+            let mut skip_attempt_2 = false;
             match run_ytdlp(
                 video_id,
                 fmt,
                 Some(ck_path),
                 Some("youtube:player_client=web_music,web_safari;formats=missing_pot"),
                 "https://music.youtube.com/watch?v=",
+                25,
             )
             .await
             {
@@ -376,18 +525,55 @@ async fn resolve_via_ytdlp(
                         AUTH_YTDLP_COOLDOWN_UNTIL_MS
                             .store(Utc::now().timestamp_millis() + 300_000, Ordering::Relaxed);
                         triggered_cooldown = true;
+                    } else if is_transient_network_error(&msg) {
+                        // Retry Attempt 1 once instead of piling up Attempt 2 on a network outage.
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        match run_ytdlp(
+                            video_id,
+                            fmt,
+                            Some(ck_path),
+                            Some("youtube:player_client=web_music,web_safari;formats=missing_pot"),
+                            "https://music.youtube.com/watch?v=",
+                            15,
+                        )
+                        .await
+                        {
+                            Ok(info) => {
+                                if quality != "best_premium" || info.is_premium_stream {
+                                    AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(0, Ordering::Relaxed);
+                                    return Ok(info);
+                                }
+                                best_fallback = Some(info);
+                            }
+                            Err(retry_err) => {
+                                let retry_msg = retry_err.to_string().to_ascii_lowercase();
+                                if is_transient_network_error(&retry_msg) {
+                                    return Err(retry_err);
+                                }
+                                if retry_msg.contains("reloaded") || retry_msg.contains("not a bot")
+                                {
+                                    AUTH_YTDLP_COOLDOWN_UNTIL_MS.store(
+                                        Utc::now().timestamp_millis() + 300_000,
+                                        Ordering::Relaxed,
+                                    );
+                                    triggered_cooldown = true;
+                                }
+                                skip_attempt_2 = true;
+                            }
+                        }
                     }
                 }
             }
 
             // Attempt 2: secondary Premium-capable clients (web_music,tv) before accepting a lower bitrate.
-            if !triggered_cooldown {
+            if !triggered_cooldown && !skip_attempt_2 {
                 match run_ytdlp(
                     video_id,
                     fmt,
                     Some(ck_path),
                     Some("youtube:player_client=web_music,tv;formats=missing_pot"),
                     "https://music.youtube.com/watch?v=",
+                    15,
                 )
                 .await
                 {
@@ -435,25 +621,21 @@ async fn resolve_via_ytdlp(
         None,
         None,
         "https://www.youtube.com/watch?v=",
+        25,
     )
     .await
     {
         Ok(info) => Ok(info),
         Err(e) => {
-            let msg = e.to_string().to_ascii_lowercase();
-            if msg.contains("getaddrinfo")
-                || msg.contains("timed out")
-                || msg.contains("connection")
-                || msg.contains("transporterror")
-                || msg.contains("network/dns")
-            {
-                tokio::time::sleep(Duration::from_millis(1_200)).await;
+            if is_transient_network_error(&e.to_string()) {
+                tokio::time::sleep(Duration::from_millis(800)).await;
                 return run_ytdlp(
                     video_id,
                     fmt,
                     None,
                     None,
                     "https://www.youtube.com/watch?v=",
+                    15,
                 )
                 .await;
             }
@@ -462,12 +644,88 @@ async fn resolve_via_ytdlp(
     }
 }
 
+pub(crate) fn is_transient_network_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "getaddrinfo",
+        "timed out",
+        "timeout",
+        "connection",
+        "transporterror",
+        "network",
+        "reset",
+        "broken pipe",
+        "eof",
+        "dns",
+        "502",
+        "503",
+        "504",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_js_challenge_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "n challenge",
+        "nsig",
+        "n-sig",
+        "challenge solver",
+        "ejs",
+        "signature extraction",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 async fn run_ytdlp(
     video_id: &str,
     fmt: &str,
     cookie_path: Option<&std::path::Path>,
     extractor_args: Option<&str>,
     url_prefix: &str,
+    timeout_secs: u64,
+) -> AppResult<StreamInfo> {
+    match run_ytdlp_inner(
+        video_id,
+        fmt,
+        cookie_path,
+        extractor_args,
+        url_prefix,
+        timeout_secs,
+        false,
+    )
+    .await
+    {
+        Ok(info) => Ok(info),
+        Err(e)
+            if matches!(detect_js_runtime(), Some("node" | "quickjs"))
+                && is_js_challenge_error(&e.to_string()) =>
+        {
+            run_ytdlp_inner(
+                video_id,
+                fmt,
+                cookie_path,
+                extractor_args,
+                url_prefix,
+                15,
+                true,
+            )
+            .await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn run_ytdlp_inner(
+    video_id: &str,
+    fmt: &str,
+    cookie_path: Option<&std::path::Path>,
+    extractor_args: Option<&str>,
+    url_prefix: &str,
+    timeout_secs: u64,
+    allow_remote_components: bool,
 ) -> AppResult<StreamInfo> {
     let mut cmd = Command::new(crate::tools::ytdlp_binary());
     cmd.kill_on_drop(true);
@@ -478,12 +736,16 @@ async fn run_ytdlp(
         "--dump-single-json",
         "--no-playlist",
         "--no-warnings",
+        "--socket-timeout",
+        "10",
+        "--retries",
+        "2",
         "-f",
         fmt,
     ]);
 
     match detect_js_runtime() {
-        Some(rt @ ("node" | "quickjs")) => {
+        Some(rt @ ("node" | "quickjs")) if allow_remote_components => {
             cmd.args(["--js-runtimes", rt, "--remote-components", "ejs:github"]);
         }
         Some(rt) => {
@@ -501,9 +763,9 @@ async fn run_ytdlp(
 
     cmd.arg(format!("{url_prefix}{video_id}"));
 
-    let output = tokio::time::timeout(Duration::from_secs(18), cmd.output())
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
         .await
-        .map_err(|_| AppError::Internal("yt-dlp timed out after 18s".into()))?
+        .map_err(|_| AppError::Internal(format!("yt-dlp timed out after {timeout_secs}s")))?
         .map_err(|e| {
             AppError::Internal(format!(
                 "failed to invoke yt-dlp (ensure yt-dlp is installed on PATH): {e}"
@@ -651,5 +913,112 @@ mod tests {
         assert!(is_premium_format(Some("251"), Some(220)));
         assert!(!is_premium_format(Some("251"), Some(138)));
         assert!(!is_premium_format(Some("140"), Some(128)));
+    }
+
+    fn fake_stream(video_id: &str) -> StreamInfo {
+        let now = Utc::now().timestamp_millis();
+        StreamInfo {
+            video_id: video_id.to_string(),
+            url: format!("https://example.com/{video_id}"),
+            mime: "audio/webm".into(),
+            bitrate_kbps: Some(160),
+            codec: Some("opus".into()),
+            format_id: Some("251".into()),
+            is_premium_stream: false,
+            resolved_with_account: false,
+            duration_ms: Some(180_000),
+            expires_at_ms: now + 3_600_000,
+            issued_at_ms: now,
+            headers: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn classifies_transient_network_errors() {
+        for msg in [
+            "ERROR: Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed>",
+            "yt-dlp timed out after 18s",
+            "request timeout",
+            "Connection reset by peer",
+            "TransportError: remote end closed connection",
+            "Network/DNS lookup failed for YouTube",
+            "broken pipe",
+            "unexpected EOF",
+            "HTTP Error 502: Bad Gateway",
+            "HTTP Error 503: Service Unavailable",
+            "HTTP Error 504: Gateway Timeout",
+        ] {
+            assert!(
+                is_transient_network_error(msg),
+                "expected transient error: {msg}"
+            );
+        }
+        assert!(!is_transient_network_error("Video unavailable"));
+        assert!(!is_transient_network_error("HTTP Error 403: Forbidden"));
+    }
+
+    #[tokio::test]
+    async fn single_flight_coalesces_concurrent_requests() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let cache = Arc::new(StreamCache::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let key = "abc123def45:best_premium:false";
+
+        let c1 = Arc::clone(&cache);
+        let c1_inner = Arc::clone(&cache);
+        let calls1 = Arc::clone(&calls);
+        let t1 = tokio::spawn(async move {
+            resolve_with_coalescing(&c1, key, || async move {
+                calls1.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let info = fake_stream("abc123def45");
+                c1_inner.put(key.to_string(), info.clone()).await;
+                Ok(info)
+            })
+            .await
+        });
+
+        // Give t1 a brief moment to register as leader.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        let c2 = Arc::clone(&cache);
+        let calls2 = Arc::clone(&calls);
+        let t2 = tokio::spawn(async move {
+            resolve_with_coalescing(&c2, key, || async move {
+                calls2.fetch_add(1, Ordering::SeqCst);
+                Ok(fake_stream("abc123def45"))
+            })
+            .await
+        });
+
+        let r1 = t1.await.unwrap().unwrap();
+        let r2 = t2.await.unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(r1.url, r2.url);
+    }
+
+    #[tokio::test]
+    async fn single_flight_cleans_up_on_leader_cancel() {
+        let cache = StreamCache::default();
+        let key = "xyz987uvw65:high:false";
+
+        {
+            let fut = resolve_with_coalescing(&cache, key, || async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(fake_stream("xyz987uvw65"))
+            });
+            let timed = tokio::time::timeout(Duration::from_millis(30), fut).await;
+            assert!(timed.is_err());
+        }
+
+        // Leader was dropped; subsequent call must succeed immediately instead of hanging.
+        let res = resolve_with_coalescing(&cache, key, || async {
+            Ok(fake_stream("xyz987uvw65"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(res.video_id, "xyz987uvw65");
     }
 }

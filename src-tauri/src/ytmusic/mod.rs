@@ -178,6 +178,7 @@ impl YtMusicService {
             settings.ytm_stream_with_account && account.signed_in && auth::is_signed_in_cookies(&cookies);
         stream::resolve_stream(
             &self.client.http,
+            &self.client.http_fresh,
             &self.stream_cache,
             video_id,
             &settings.ytm_audio_quality,
