@@ -448,7 +448,9 @@ async fn dispatch_media_request_inner(
                 .filter(|v| !v.is_empty())
         });
 
+        let mut prefer_fresh = false;
         if let Some(tok) = hard_retry_token {
+            prefer_fresh = true;
             let scoped_tok = format!("hard:{tok}");
             let should_invalidate = if let Some(cache) = app.try_state::<AudioBufferCache>() {
                 cache.claim_retry_token(&id, &scoped_tok).await
@@ -468,6 +470,7 @@ async fn dispatch_media_request_inner(
             }
         } else if let Some(tok) = soft_retry_token {
             // Soft retry preserves DiskAudioCache and completed RAM buffers.
+            prefer_fresh = true;
             let scoped_tok = format!("soft:{tok}");
             let should_process = if let Some(cache) = app.try_state::<AudioBufferCache>() {
                 cache.claim_retry_token(&id, &scoped_tok).await
@@ -475,12 +478,13 @@ async fn dispatch_media_request_inner(
                 true
             };
             if should_process {
-                let has_incomplete = if let Some(cache) = app.try_state::<AudioBufferCache>() {
-                    cache.reset_failed_for_video(&id).await
+                let is_complete = if let Some(cache) = app.try_state::<AudioBufferCache>() {
+                    let _ = cache.reset_failed_for_video(&id).await;
+                    cache.has_complete_video(&id).await
                 } else {
-                    true
+                    false
                 };
-                if has_incomplete {
+                if !is_complete {
                     if let Some(ytm) = app.try_state::<YtMusicService>() {
                         ytm.invalidate_stream(&id).await;
                     }
@@ -490,7 +494,15 @@ async fn dispatch_media_request_inner(
         let low_bw = parsed_url
             .as_ref()
             .is_some_and(|p| p.query_pairs().any(|(k, v)| k == "low_bw" && v == "1"));
-        return serve_remote_stream(app, &id, range_header.as_deref(), cors_origin, low_bw).await;
+        return serve_remote_stream(
+            app,
+            &id,
+            range_header.as_deref(),
+            cors_origin,
+            low_bw,
+            prefer_fresh,
+        )
+        .await;
     }
 
     if kind == "cover" {
@@ -560,6 +572,7 @@ async fn serve_remote_stream(
     range_header: Option<&str>,
     cors_origin: &'static str,
     low_bw: bool,
+    prefer_fresh: bool,
 ) -> Response<Vec<u8>> {
     let Some(db) = app.try_state::<Database>() else {
         return json_error_with_origin(
@@ -834,6 +847,7 @@ async fn serve_remote_stream(
             &range_str,
             4,
             None,
+            prefer_fresh,
         )
         .await
         {
@@ -953,6 +967,7 @@ async fn serve_remote_stream(
         &upstream_range,
         4,
         None,
+        prefer_fresh,
     )
     .await
     {
@@ -1217,6 +1232,7 @@ async fn fill_remaining_buffer(
             &range,
             6,
             Some(&buf.cancelled),
+            consecutive_failures > 0,
         )
         .await
         {
@@ -1365,6 +1381,7 @@ async fn fetch_range_bytes_resilient(
     range: &str,
     max_attempts: u32,
     cancel_flag: Option<&AtomicBool>,
+    prefer_fresh: bool,
 ) -> Result<FetchedChunk, String> {
     let mut last_err = String::from("upstream fetch failed");
     let mut attempt: u32 = 0;
@@ -1372,6 +1389,7 @@ async fn fetch_range_bytes_resilient(
     let bonus_ceiling = max_attempts.saturating_add(4);
     let mut refreshed_on_403 = false;
     let mut skip_next_backoff = false;
+    let mut force_fresh = prefer_fresh;
 
     let parsed_orig = parse_requested_range(Some(range));
     let mut acc: Vec<u8> = Vec::new();
@@ -1409,7 +1427,7 @@ async fn fetch_range_bytes_resilient(
             range.to_string()
         };
 
-        let client = if attempt == 0 {
+        let client = if attempt == 0 && !force_fresh {
             &ytm.client.media_http
         } else {
             &ytm.client.media_http_fresh
@@ -1507,6 +1525,7 @@ async fn fetch_range_bytes_resilient(
                         saved_total = None;
                     }
                     *info = fresh;
+                    force_fresh = true;
                     if attempt + 1 >= max_allowed {
                         max_allowed += 1;
                     }
@@ -1832,6 +1851,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
         &range_str,
         2,
         None,
+        false,
     )
     .await
     else {

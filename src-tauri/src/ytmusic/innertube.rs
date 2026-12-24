@@ -48,7 +48,7 @@ impl InnerTubeClient {
         }
 
         if pooled {
-            builder = builder.pool_idle_timeout(Duration::from_secs(30));
+            builder = builder.pool_idle_timeout(Duration::from_secs(15));
         } else {
             builder = builder.pool_max_idle_per_host(0);
         }
@@ -66,11 +66,14 @@ impl InnerTubeClient {
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(20))
             .tcp_keepalive(Duration::from_secs(20))
+            .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+            .http2_keep_alive_timeout(Duration::from_secs(8))
+            .http2_keep_alive_while_idle(true)
             .no_gzip()
             .no_brotli();
 
         if pooled {
-            builder = builder.pool_idle_timeout(Duration::from_secs(45));
+            builder = builder.pool_idle_timeout(Duration::from_secs(15));
         } else {
             builder = builder.pool_max_idle_per_host(0);
         }

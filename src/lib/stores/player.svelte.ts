@@ -402,19 +402,15 @@ class PlayerStore {
     }
     if (this.retryTimer !== null) return;
 
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      this.connectionState = "reconnecting";
-      this.lastErrorMessage = "Waiting for internet connection...";
-      return;
-    }
-
     const attempt = this.autoRetryCount + 1;
     this.autoRetryCount = attempt;
-    const delayMs = computeRecoveryDelayMs(attempt);
+    const isOfflineFlag = typeof navigator !== "undefined" && !navigator.onLine;
+    const baseDelay = computeRecoveryDelayMs(attempt);
+    const delayMs = isOfflineFlag ? Math.min(10_000, Math.max(baseDelay, 5_000)) : baseDelay;
     const seq = this.playSeq;
     const resumeAt = this.pendingSeekSecs ?? this.currentTime;
     this.connectionState = "reconnecting";
-    this.lastErrorMessage = reason;
+    this.lastErrorMessage = isOfflineFlag ? "Reconnecting..." : reason;
 
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -430,12 +426,6 @@ class PlayerStore {
     reason: string
   ): Promise<void> {
     if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      this.autoRetryCount = Math.max(0, attempt - 1);
-      this.connectionState = "reconnecting";
-      this.lastErrorMessage = "Waiting for internet connection...";
-      return;
-    }
 
     this.pauseRequestedDuringLoad = false;
     this.loadingTrackId = track.id;
@@ -527,13 +517,9 @@ class PlayerStore {
   }
 
   handleNetworkOffline(): void {
-    const track = this.currentTrack;
-    if (!track || track.isLocal || !this.isPlaying) return;
-    const fullyBuffered = this.duration > 0 && this.bufferedTime >= this.duration - 1;
-    if (!fullyBuffered) {
-      this.connectionState = "reconnecting";
-      this.lastErrorMessage = "Waiting for internet connection...";
-    }
+    // Do not mark reconnecting solely from WebView2's navigator/offline events,
+    // which can spuriously stick on Windows Wi-Fi resets. Actual audio stalls or
+    // stream errors trigger recovery automatically.
   }
 
   private registerMediaSessionHandlers(): void {
@@ -905,11 +891,6 @@ class PlayerStore {
 
       for (let attempt = 0; attempt < 3; attempt++) {
         if (attempt > 0) {
-          if (typeof navigator !== "undefined" && !navigator.onLine) {
-            this.connectionState = "reconnecting";
-            this.lastErrorMessage = "Waiting for internet connection...";
-            return;
-          }
           this.connectionState = "reconnecting";
           const delayMs = INITIAL_LOAD_BACKOFF_MS[attempt - 1] ?? 2000;
           await new Promise((resolve) => setTimeout(resolve, delayMs));
