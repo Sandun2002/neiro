@@ -423,9 +423,15 @@ class PlayerStore {
     attempt: number,
     resumeAt: number,
     seq: number,
-    reason: string
+    reason: string,
+    forceHardRetry = false
   ): Promise<void> {
     if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
+
+    const useHardRetry = forceHardRetry || (attempt >= 4 && attempt % 2 === 0);
+    const useLowBw =
+      !forceHardRetry &&
+      (attempt === 3 || (attempt >= 4 && Math.floor((attempt - 4) / 2) % 2 === 1));
 
     this.pauseRequestedDuringLoad = false;
     this.loadingTrackId = track.id;
@@ -433,10 +439,24 @@ class PlayerStore {
     let nextReason = reason;
 
     try {
+      if (useHardRetry) {
+        this.activeStream = null;
+      }
       let baseUrl = this.activeStream?.streamUrl;
       const shouldResolveFresh = !baseUrl;
       if (shouldResolveFresh) {
-        const meta = await api.resolveStream(track.providerId);
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const meta = await Promise.race([
+          api.resolveStream(track.providerId),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Stream resolve timed out after 30s")), 30_000);
+          }),
+        ]).finally(() => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        });
         if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
         this.activeStream = meta;
         this.applyStreamLoudness(track.id, meta);
@@ -446,10 +466,12 @@ class PlayerStore {
         baseUrl = meta.streamUrl;
       }
 
-      const targetUrl =
-        attempt <= 2
-          ? withQueryParams(baseUrl!, { retry: String(Date.now()) })
-          : withQueryParams(baseUrl!, { low_bw: "1", retry: String(Date.now()) });
+      const ts = String(Date.now());
+      const params: Record<string, string> = useHardRetry ? { hard_retry: ts } : { retry: ts };
+      if (useLowBw) {
+        params.low_bw = "1";
+      }
+      const targetUrl = withQueryParams(baseUrl!, params);
 
       await this.engine.loadAndPlay(targetUrl, resumeAt);
 
@@ -486,6 +508,19 @@ class PlayerStore {
     if (shouldRetry && seq === this.playSeq && this.currentTrack?.id === track.id) {
       this.scheduleRecovery(nextReason);
     }
+  }
+
+  forceRetryNow(): void {
+    const track = this.currentTrack;
+    if (!track || track.isLocal) return;
+    this.clearRetryTimer();
+    this.autoRetryCount = 0;
+    this.activeStream = null;
+    const resumeAt = this.pendingSeekSecs ?? this.currentTime;
+    this.connectionState = "reconnecting";
+    this.lastErrorMessage = "Retrying...";
+    this.playSeq++;
+    void this.runRecoveryAttempt(track, 1, resumeAt, this.playSeq, "Manual retry", true);
   }
 
   handleAppResume(): void {
@@ -1248,7 +1283,7 @@ class PlayerStore {
       }
     }
 
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
+    if (typeof navigator !== "undefined" && !navigator.onLine && this.connectionState !== "idle") {
       const candidate = this.queue[nextIdx];
       if (candidate && !candidate.isLocal) {
         const upcomingEntries: { idx: number; track: Track }[] = [];

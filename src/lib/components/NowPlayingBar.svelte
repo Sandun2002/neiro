@@ -159,9 +159,16 @@
         <div class="text-xs text-[var(--fg-2)] flex items-center gap-1.5 min-w-0 mt-0.5">
           <span class="truncate">{formatArtists(track.artists)}</span>
           {#if playerStore.connectionState === "reconnecting"}
-            <span class="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 text-[10px] font-medium leading-4">
+            <button
+              type="button"
+              onclick={() => playerStore.forceRetryNow()}
+              class="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-medium leading-4 transition cursor-pointer"
+              title={playerStore.lastErrorMessage
+                ? `${playerStore.lastErrorMessage} — click to retry now`
+                : "Reconnecting... (click to retry now)"}
+            >
               Reconnecting...
-            </span>
+            </button>
           {:else if playerStore.connectionState === "error"}
             <button
               type="button"

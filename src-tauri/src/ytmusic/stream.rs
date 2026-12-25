@@ -220,9 +220,11 @@ pub fn validate_video_id(video_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_stream(
     http: &Client,
     http_fresh: &Client,
+    dns: &crate::net_dns::ResilientDnsResolver,
     cache: &StreamCache,
     video_id: &str,
     quality: &str,
@@ -245,7 +247,8 @@ pub async fn resolve_stream(
     resolve_with_coalescing(cache, &cache_key, || async {
         // Fast native tier (~200ms) for anonymous or non-premium requests
         if !with_account || quality != "best_premium" {
-            if let Ok(info) = try_native_android_vr(http, http_fresh, video_id, quality).await {
+            if let Ok(info) = try_native_android_vr(http, http_fresh, dns, video_id, quality).await
+            {
                 let store_key = format!("{video_id}:{quality}:false");
                 cache.put(store_key, info.clone()).await;
                 return Ok(info);
@@ -271,7 +274,9 @@ pub async fn resolve_stream(
                 Ok(info)
             }
             Err(ytdlp_err) => {
-                if let Ok(info) = try_native_android_vr(http, http_fresh, video_id, quality).await {
+                if let Ok(info) =
+                    try_native_android_vr(http, http_fresh, dns, video_id, quality).await
+                {
                     let store_key = format!("{video_id}:{quality}:false");
                     cache.put(store_key, info.clone()).await;
                     return Ok(info);
@@ -286,6 +291,7 @@ pub async fn resolve_stream(
 async fn try_native_android_vr(
     http: &Client,
     http_fresh: &Client,
+    dns: &crate::net_dns::ResilientDnsResolver,
     video_id: &str,
     quality: &str,
 ) -> AppResult<StreamInfo> {
@@ -349,12 +355,16 @@ async fn try_native_android_vr(
             }
             Ok(Err(err)) => {
                 let retryable = is_transient_network_error(&err.to_string());
+                if retryable {
+                    dns.evict_host("youtubei.googleapis.com").await;
+                }
                 last_err = err;
                 if !retryable || attempt == 2 {
                     return Err(last_err);
                 }
             }
             Err(_) => {
+                dns.evict_host("youtubei.googleapis.com").await;
                 last_err = AppError::Internal("native player request timed out after 12s".into());
                 if attempt == 2 {
                     return Err(last_err);

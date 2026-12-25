@@ -891,7 +891,10 @@ export class AudioEngine {
     this.ensureGraph();
     this.restoreDeckGainsInstant();
     if (this.ctx?.state === "suspended") {
-      await this.ctx.resume();
+      await Promise.race([
+        this.ctx.resume().catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 2_000)),
+      ]);
     }
     if (seq !== this.loadSeq) return;
     this.audio.src = url;
@@ -1034,7 +1037,10 @@ export class AudioEngine {
     this.clearPauseTimer();
     this.ensureGraph();
     if (this.ctx?.state === "suspended") {
-      await this.ctx.resume();
+      await Promise.race([
+        this.ctx.resume().catch(() => {}),
+        new Promise<void>((r) => setTimeout(r, 2_000)),
+      ]);
     }
     if (seq !== this.loadSeq) return;
     if (this.gainNode && this.ctx) {

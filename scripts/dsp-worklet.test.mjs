@@ -236,4 +236,37 @@ for (const sr of [44100, 48000]) {
     assert.ok(tailPeakL < 0.01, `Expected left muted, got ${tailPeakL}`);
     assert.ok(tailPeakR <= 0.81 && tailPeakR >= 0.75, `Expected right unboosted ~0.8, got ${tailPeakR}`);
   });
+
+  test(`bypassed DSP preserves limiter 4 ms look-ahead on +12 dBFS burst (${sr} Hz)`, () => {
+    const proc = createProcessor(sr);
+    sendParams(proc, {
+      enabled: false,
+      clarity: 0,
+      surround: 0,
+      crossfeed: false,
+      reverb: 0,
+      balance: 0,
+      limiterEnabled: true,
+    });
+    const settleLen = Math.floor(sr * 0.15);
+    const delaySamples = Math.max(16, Math.round(0.004 * sr));
+    // Feed silence to settle masterWet -> 0, then feed exactly 1 look-ahead window of +12 dBFS burst
+    const total = settleLen + delaySamples;
+    const input = new Float32Array(total);
+    for (let i = 0; i < delaySamples; i++) {
+      input[settleLen + i] = 4.0 * Math.sin((2 * Math.PI * 1000 * i) / sr);
+    }
+    const { leftOut, rightOut } = runFrames(proc, input, input, delaySamples);
+    // The delayed output hasn't even exited the buffer yet, so output is still ~silence,
+    // while limEnvGain must ALREADY have attenuated via the undelayed rawL/rawR look-ahead path.
+    let preExitPeak = 0;
+    for (let i = 0; i < total; i++) {
+      preExitPeak = Math.max(preExitPeak, Math.abs(leftOut[i]), Math.abs(rightOut[i]));
+    }
+    assert.ok(preExitPeak < 1e-6, `Expected burst still inside delay buffer, got ${preExitPeak}`);
+    assert.ok(
+      proc.limEnvGain < 0.4,
+      `Expected look-ahead envelope already engaged before burst exits delay buffer, got ${proc.limEnvGain}`
+    );
+  });
 }

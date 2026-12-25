@@ -193,6 +193,7 @@ impl YtMusicService {
         stream::resolve_stream(
             &self.client.http,
             &self.client.http_fresh,
+            &self.client.dns,
             &self.stream_cache,
             video_id,
             effective_quality,

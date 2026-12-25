@@ -364,13 +364,14 @@ class NeiroDspProcessor extends AudioWorkletProcessor {
         wetL *= 0.25;
         wetR *= 0.25;
 
-        // 2 series all-pass diffusers per channel
+        // 2 series unity-gain Schroeder all-pass diffusers per channel
         for (let a = 0; a < 2; a++) {
           const bufAL = apBufsL[a];
           const idxAL = apIdxL[a];
           const delayedAL = bufAL[idxAL];
-          const nextWetL = delayedAL - wetL;
-          bufAL[idxAL] = wetL + delayedAL * 0.5;
+          const vL = wetL + delayedAL * 0.5;
+          const nextWetL = delayedAL - vL * 0.5;
+          bufAL[idxAL] = vL;
           const nextIdxAL = idxAL + 1;
           apIdxL[a] = nextIdxAL >= apLensL[a] ? 0 : nextIdxAL;
           wetL = nextWetL;
@@ -378,8 +379,9 @@ class NeiroDspProcessor extends AudioWorkletProcessor {
           const bufAR = apBufsR[a];
           const idxAR = apIdxR[a];
           const delayedAR = bufAR[idxAR];
-          const nextWetR = delayedAR - wetR;
-          bufAR[idxAR] = wetR + delayedAR * 0.5;
+          const vR = wetR + delayedAR * 0.5;
+          const nextWetR = delayedAR - vR * 0.5;
+          bufAR[idxAR] = vR;
           const nextIdxAR = idxAR + 1;
           apIdxR[a] = nextIdxAR >= apLensR[a] ? 0 : nextIdxAR;
           wetR = nextWetR;
@@ -419,9 +421,9 @@ class NeiroDspProcessor extends AudioWorkletProcessor {
       let mixedR = dryDelayedR + (procDelayedR - dryDelayedR) * sMasterWet;
 
       if (limOn) {
-        // Inter-sample peak guard on incoming sample pair (feeds look-ahead envelope)
-        const inPeakL = dryDelayedL + (l - dryDelayedL) * sMasterWet;
-        const inPeakR = dryDelayedR + (r - dryDelayedR) * sMasterWet;
+        // Inter-sample peak guard on undelayed incoming sample pair (preserves 4 ms look-ahead when bypassed)
+        const inPeakL = rawL + (l - rawL) * sMasterWet;
+        const inPeakR = rawR + (r - rawR) * sMasterWet;
         const midL = 0.5 * (inPeakL + limPrevL) * 1.08;
         const midR = 0.5 * (inPeakR + limPrevR) * 1.08;
         limPrevL = inPeakL;

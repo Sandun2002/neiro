@@ -37,8 +37,8 @@ const MAX_CACHED_TRACKS: usize = 8;
 const MAX_RAM_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SEEK_CACHE_CHUNKS: usize = 4;
 const MAX_SEEK_CACHE_BYTES: usize = 8 * 1024 * 1024;
-const SHORT_SEEK_WAIT_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
-const SHORT_SEEK_WAIT_DEADLINE_MS: u64 = 15_000;
+const SHORT_SEEK_WAIT_WINDOW_BYTES: u64 = 384 * 1024;
+const SHORT_SEEK_WAIT_DEADLINE_MS: u64 = 4_000;
 const MEDIA_CACHE_CONTROL: &str = "private, max-age=3600";
 
 pub struct SeekCacheEntry {
@@ -850,6 +850,7 @@ async fn serve_remote_stream(
             4,
             None,
             prefer_fresh,
+            low_bw.then_some("low"),
         )
         .await
         {
@@ -970,6 +971,7 @@ async fn serve_remote_stream(
         4,
         None,
         prefer_fresh,
+        low_bw.then_some("low"),
     )
     .await
     {
@@ -1235,6 +1237,7 @@ async fn fill_remaining_buffer(
             6,
             Some(&buf.cancelled),
             consecutive_failures > 0,
+            quality_override,
         )
         .await
         {
@@ -1385,6 +1388,7 @@ async fn fetch_range_bytes_resilient(
     max_attempts: u32,
     cancel_flag: Option<&AtomicBool>,
     prefer_fresh: bool,
+    quality_override: Option<&str>,
 ) -> Result<FetchedChunk, String> {
     let mut last_err = String::from("upstream fetch failed");
     let mut attempt: u32 = 0;
@@ -1512,7 +1516,10 @@ async fn fetch_range_bytes_resilient(
             if !refreshed_on_403 {
                 refreshed_on_403 = true;
                 ytm.invalidate_stream(video_id).await;
-                if let Ok(fresh) = ytm.resolve_stream(video_id, settings, db).await {
+                if let Ok(fresh) = ytm
+                    .resolve_stream_with_quality(video_id, settings, db, quality_override)
+                    .await
+                {
                     let starts_at_zero = range.starts_with("bytes=0-");
                     if !starts_at_zero
                         && (fresh.format_id != info.format_id || fresh.mime != info.mime)
@@ -1855,6 +1862,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
         2,
         None,
         false,
+        None,
     )
     .await
     else {
