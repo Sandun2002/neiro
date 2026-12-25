@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use tokio::sync::RwLock;
 
 const FRESH_TTL: Duration = Duration::from_secs(120);
 const STALE_TTL: Duration = Duration::from_secs(1800);
-const SYSTEM_DNS_TIMEOUT: Duration = Duration::from_secs(4);
+const SYSTEM_DNS_TIMEOUT: Duration = Duration::from_millis(1500);
 const DOH_TIMEOUT: Duration = Duration::from_secs(4);
 const PREFER_DOH_DURATION: Duration = Duration::from_secs(60);
 const MAX_CACHE_HOSTS: usize = 256;
@@ -23,6 +23,7 @@ struct CachedDnsEntry {
 struct ResolverInner {
     cache: RwLock<HashMap<String, CachedDnsEntry>>,
     prefer_doh_until: RwLock<HashMap<String, Instant>>,
+    in_flight_refresh: RwLock<HashSet<String>>,
     doh_client: reqwest::Client,
 }
 
@@ -40,7 +41,8 @@ impl Default for ResilientDnsResolver {
 impl ResilientDnsResolver {
     pub fn new() -> Self {
         let doh_client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(3))
+            .http1_only()
+            .connect_timeout(Duration::from_secs(2))
             .timeout(DOH_TIMEOUT)
             .pool_max_idle_per_host(0)
             .build()
@@ -49,6 +51,7 @@ impl ResilientDnsResolver {
             inner: Arc::new(ResolverInner {
                 cache: RwLock::new(HashMap::new()),
                 prefer_doh_until: RwLock::new(HashMap::new()),
+                in_flight_refresh: RwLock::new(HashSet::new()),
                 doh_client,
             }),
         }
@@ -75,31 +78,43 @@ impl ResilientDnsResolver {
         guard.get(&key).is_some_and(|&until| Instant::now() < until)
     }
 
-    async fn query_doh(&self, host: &str) -> Option<Vec<IpAddr>> {
-        for endpoint in DOH_ENDPOINTS {
-            let url = format!("{endpoint}?name={host}&type=A");
-            let resp = self
-                .inner
-                .doh_client
-                .get(&url)
-                .header("Accept", "application/dns-json")
-                .send()
-                .await;
-            let Ok(resp) = resp else {
-                continue;
-            };
-            if !resp.status().is_success() {
-                continue;
-            }
-            let Ok(json) = resp.json::<Value>().await else {
-                continue;
-            };
-            let ips = parse_doh_a_records(&json);
-            if !ips.is_empty() {
-                return Some(ips);
-            }
+    async fn query_doh_endpoint(&self, endpoint: &str, host: &str) -> Option<Vec<IpAddr>> {
+        let url = format!("{endpoint}?name={host}&type=A");
+        let resp = self
+            .inner
+            .doh_client
+            .get(&url)
+            .header("Accept", "application/dns-json")
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
         }
-        None
+        let json = resp.json::<Value>().await.ok()?;
+        let ips = parse_doh_a_records(&json);
+        if ips.is_empty() {
+            None
+        } else {
+            Some(ips)
+        }
+    }
+
+    async fn query_doh(&self, host: &str) -> Option<Vec<IpAddr>> {
+        let f1 = self.query_doh_endpoint(DOH_ENDPOINTS[0], host);
+        let f2 = self.query_doh_endpoint(DOH_ENDPOINTS[1], host);
+        tokio::pin!(f1);
+        tokio::pin!(f2);
+        tokio::select! {
+            res1 = &mut f1 => match res1 {
+                Some(ips) => Some(ips),
+                None => f2.await,
+            },
+            res2 = &mut f2 => match res2 {
+                Some(ips) => Some(ips),
+                None => f1.await,
+            },
+        }
     }
 
     async fn store_cache(&self, key: String, ips: Vec<IpAddr>) {
@@ -120,6 +135,41 @@ impl ResilientDnsResolver {
                 fetched_at: Instant::now(),
             },
         );
+    }
+
+    async fn spawn_background_refresh(&self, host: String, key: String) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        {
+            let mut in_flight = self.inner.in_flight_refresh.write().await;
+            if !in_flight.insert(key.clone()) {
+                return;
+            }
+        }
+        let resolver = self.clone();
+        tokio::spawn(async move {
+            let mut refreshed = None;
+            if let Ok(Ok(addrs)) = tokio::time::timeout(
+                SYSTEM_DNS_TIMEOUT,
+                tokio::net::lookup_host((host.as_str(), 0)),
+            )
+            .await
+            {
+                let mut ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
+                sort_ipv4_first(&mut ips);
+                if !ips.is_empty() {
+                    refreshed = Some(ips);
+                }
+            }
+            if refreshed.is_none() {
+                refreshed = resolver.query_doh(&host).await;
+            }
+            if let Some(ips) = refreshed {
+                resolver.store_cache(key.clone(), ips).await;
+            }
+            resolver.inner.in_flight_refresh.write().await.remove(&key);
+        });
     }
 
     async fn resolve_host(&self, host: &str) -> Result<Vec<IpAddr>, String> {
@@ -157,6 +207,14 @@ impl ResilientDnsResolver {
             }
         };
 
+        // Stale-while-revalidate: return stale IPs immediately and refresh in the background.
+        if !prefer_doh {
+            if let Some(ips) = stale_fallback {
+                self.spawn_background_refresh(host.to_string(), key).await;
+                return Ok(ips);
+            }
+        }
+
         // Primary: system DNS with a bounded timeout and IPv4-first ordering.
         if let Ok(Ok(addrs)) =
             tokio::time::timeout(SYSTEM_DNS_TIMEOUT, tokio::net::lookup_host((host, 0))).await
@@ -169,15 +227,17 @@ impl ResilientDnsResolver {
             }
         }
 
-        // Fast path: reuse stale cached IPs during transient DNS outages.
+        // Fallback: reuse stale cached IPs during transient DNS outages.
         if let Some(ips) = stale_fallback {
             return Ok(ips);
         }
 
-        // Emergency cold-cache fallback: IP-literal DoH (zero OS DNS lookups).
-        if let Some(ips) = self.query_doh(host).await {
-            self.store_cache(key, ips.clone()).await;
-            return Ok(ips);
+        // Emergency cold-cache fallback: IP-literal parallel DoH (zero OS DNS lookups).
+        if !prefer_doh {
+            if let Some(ips) = self.query_doh(host).await {
+                self.store_cache(key, ips.clone()).await;
+                return Ok(ips);
+            }
         }
 
         Err(format!("DNS resolution failed for {host}"))
@@ -297,5 +357,32 @@ mod tests {
         assert!(!resolver.is_doh_preferred("rr1---sn.googlevideo.com").await);
         resolver.evict_host("RR1---SN.GOOGLEVIDEO.COM").await;
         assert!(resolver.is_doh_preferred("rr1---sn.googlevideo.com").await);
+    }
+
+    #[tokio::test]
+    async fn test_stale_while_revalidate_returns_immediately() {
+        let resolver = ResilientDnsResolver::new();
+        let ip: IpAddr = "142.250.190.78".parse().unwrap();
+        let host = "stale-swr.invalid";
+        {
+            let mut guard = resolver.inner.cache.write().await;
+            guard.insert(
+                host.to_string(),
+                CachedDnsEntry {
+                    ips: vec![ip],
+                    fetched_at: Instant::now() - (FRESH_TTL + Duration::from_secs(30)),
+                },
+            );
+        }
+
+        let start = Instant::now();
+        let result = resolver.resolve_host(host).await.unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(result, vec![ip]);
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "Expected immediate SWR return (< 200ms), got {elapsed:?}"
+        );
     }
 }

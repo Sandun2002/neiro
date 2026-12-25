@@ -1377,6 +1377,21 @@ async fn sleep_cancelable(duration_ms: u64, cancel_flag: Option<&AtomicBool>) ->
     is_cancelled(cancel_flag)
 }
 
+fn build_range_get(
+    client: &reqwest::Client,
+    url: &str,
+    range: &str,
+    headers: &HashMap<String, String>,
+) -> reqwest::RequestBuilder {
+    let mut req = client.get(url).header("Range", range);
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
+            req = req.header(k, v);
+        }
+    }
+    req
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fetch_range_bytes_resilient(
     ytm: &YtMusicService,
@@ -1434,20 +1449,58 @@ async fn fetch_range_bytes_resilient(
             range.to_string()
         };
 
-        let client = if attempt == 0 && !force_fresh {
-            &ytm.client.media_http
+        let send_res = if attempt == 0 && !force_fresh {
+            let primary_fut =
+                build_range_get(&ytm.client.media_http, &info.url, &effective_range, &info.headers)
+                    .send();
+            tokio::pin!(primary_fut);
+
+            let hedged = tokio::select! {
+                res = &mut primary_fut => Some(res),
+                cancelled = sleep_cancelable(2_500, cancel_flag) => {
+                    if cancelled {
+                        return Err("cancelled".into());
+                    }
+                    None
+                }
+            };
+
+            match hedged {
+                Some(res) => res,
+                None => {
+                    // Primary has not returned headers after 2.5s; race a fresh HTTP/1.1 connection.
+                    let backup_fut = build_range_get(
+                        &ytm.client.media_http_fresh,
+                        &info.url,
+                        &effective_range,
+                        &info.headers,
+                    )
+                    .send();
+                    tokio::pin!(backup_fut);
+                    tokio::select! {
+                        res1 = &mut primary_fut => match res1 {
+                            Ok(r) => Ok(r),
+                            Err(_) => backup_fut.await,
+                        },
+                        res2 = &mut backup_fut => match res2 {
+                            Ok(r) => Ok(r),
+                            Err(_) => primary_fut.await,
+                        },
+                    }
+                }
+            }
         } else {
-            &ytm.client.media_http_fresh
+            build_range_get(
+                &ytm.client.media_http_fresh,
+                &info.url,
+                &effective_range,
+                &info.headers,
+            )
+            .send()
+            .await
         };
 
-        let mut req = client.get(&info.url).header("Range", &effective_range);
-        for (k, v) in &info.headers {
-            if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
-                req = req.header(k, v);
-            }
-        }
-
-        let resp = match req.send().await {
+        let resp = match send_res {
             Ok(r) => r,
             Err(e) => {
                 if e.is_connect() || e.is_timeout() {

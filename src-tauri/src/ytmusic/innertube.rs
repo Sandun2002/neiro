@@ -35,22 +35,28 @@ impl InnerTubeClient {
         let mut builder = Client::builder()
             .user_agent(USER_AGENT)
             .dns_resolver(dns)
-            .connect_timeout(Duration::from_secs(12))
-            .read_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(35))
-            .tcp_keepalive(Duration::from_secs(20))
-            .http2_keep_alive_interval(Some(Duration::from_secs(15)))
-            .http2_keep_alive_timeout(Duration::from_secs(10))
-            .http2_keep_alive_while_idle(true);
+            .tcp_keepalive(Duration::from_secs(20));
 
         if !follow_redirects {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }
 
         if pooled {
-            builder = builder.pool_idle_timeout(Duration::from_secs(15));
+            builder = builder
+                .connect_timeout(Duration::from_secs(12))
+                .read_timeout(Duration::from_secs(20))
+                .timeout(Duration::from_secs(35))
+                .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+                .http2_keep_alive_timeout(Duration::from_secs(10))
+                .http2_keep_alive_while_idle(true)
+                .pool_idle_timeout(Duration::from_secs(10));
         } else {
-            builder = builder.pool_max_idle_per_host(0);
+            builder = builder
+                .http1_only()
+                .connect_timeout(Duration::from_secs(6))
+                .read_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(15))
+                .pool_max_idle_per_host(0);
         }
 
         builder.build().unwrap_or_else(|_| Client::new())
@@ -63,17 +69,15 @@ impl InnerTubeClient {
         let mut builder = Client::builder()
             .user_agent(USER_AGENT)
             .dns_resolver(dns)
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(20))
-            .tcp_keepalive(Duration::from_secs(20))
-            .http2_keep_alive_interval(Some(Duration::from_secs(15)))
-            .http2_keep_alive_timeout(Duration::from_secs(8))
-            .http2_keep_alive_while_idle(true)
+            .http1_only()
+            .connect_timeout(Duration::from_secs(6))
+            .read_timeout(Duration::from_secs(8))
+            .tcp_keepalive(Duration::from_secs(10))
             .no_gzip()
             .no_brotli();
 
         if pooled {
-            builder = builder.pool_idle_timeout(Duration::from_secs(15));
+            builder = builder.pool_idle_timeout(Duration::from_secs(5));
         } else {
             builder = builder.pool_max_idle_per_host(0);
         }
