@@ -8,7 +8,7 @@ use chrono::Utc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 
 use crate::db::Database;
@@ -19,11 +19,22 @@ use crate::ytmusic::YtMusicService;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+const MAX_CONCURRENT_DOWNLOADS: usize = 2;
+
 type DownloadHandle = (Arc<AtomicBool>, Arc<Notify>);
 
-#[derive(Default)]
 pub struct DownloadManager {
     active: Mutex<HashMap<String, DownloadHandle>>,
+    semaphore: Arc<Semaphore>,
+}
+
+impl Default for DownloadManager {
+    fn default() -> Self {
+        Self {
+            active: Mutex::new(HashMap::new()),
+            semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS)),
+        }
+    }
 }
 
 impl DownloadManager {
@@ -34,6 +45,10 @@ impl DownloadManager {
                 notify.notify_waiters();
             }
         }
+    }
+
+    pub fn semaphore(&self) -> Arc<Semaphore> {
+        self.semaphore.clone()
     }
 
     fn register(&self, id: &str) -> DownloadHandle {
@@ -139,11 +154,20 @@ pub async fn start_download(
 
     let manager = app.state::<DownloadManager>();
     let (cancel_flag, cancel_notify) = manager.register(&track.id);
+    let semaphore = manager.semaphore();
 
     let app_clone = app.clone();
     let item_clone = initial.clone();
     tauri::async_runtime::spawn(async move {
-        run_download_job(app_clone, item_clone, dir, cancel_flag, cancel_notify).await;
+        run_download_job(
+            app_clone,
+            item_clone,
+            dir,
+            cancel_flag,
+            cancel_notify,
+            semaphore,
+        )
+        .await;
     });
 
     Ok(initial)
@@ -155,8 +179,34 @@ async fn run_download_job(
     dir: PathBuf,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
+    semaphore: Arc<Semaphore>,
 ) {
-    let result = execute_download(&app, &mut item, &dir, &cancel_flag, &cancel_notify).await;
+    let permit = {
+        let cancel_future = async {
+            loop {
+                let notified = cancel_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if cancel_flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                notified.await;
+            }
+        };
+        tokio::select! {
+            _ = cancel_future => None,
+            p = semaphore.acquire_owned() => p.ok(),
+        }
+    };
+
+    let result = if cancel_flag.load(Ordering::Relaxed) {
+        Err(AppError::Internal("cancelled".into()))
+    } else if permit.is_none() {
+        Err(AppError::Internal("download queue closed".into()))
+    } else {
+        execute_download(&app, &mut item, &dir, &cancel_flag, &cancel_notify).await
+    };
+    drop(permit);
 
     let db = app.state::<Database>();
     let manager = app.state::<DownloadManager>();

@@ -66,14 +66,16 @@ mod imp {
     /// Rasterizes a crisp 24x24 32-bit BGRA glyph into a Win32 HICON.
     fn create_glyph_icon(draw: impl Fn(f32, f32) -> f32) -> Option<HICON> {
         const SIZE: i32 = 24;
-        let mut bmi = BITMAPINFO::default();
-        bmi.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: SIZE,
-            biHeight: -SIZE, // top-down DIB
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIZE,
+                biHeight: -SIZE, // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
 
@@ -129,6 +131,7 @@ mod imp {
         icon
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn point_in_triangle(
         px: f32,
         py: f32,

@@ -187,6 +187,7 @@ impl Database {
     fn init_conn(mut conn: Connection, path: PathBuf) -> AppResult<Self> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
              PRAGMA synchronous = NORMAL;",
         )?;
@@ -839,27 +840,28 @@ impl Database {
         let mut track_stmt = conn.prepare(
             "SELECT title, artist, album, json FROM tracks ORDER BY updated_at DESC",
         )?;
-        for row in track_stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })? {
-            if let Ok((title, artist, album, json)) = row {
-                let matched = title.to_lowercase().contains(&q_lower)
-                    || artist.to_lowercase().contains(&q_lower)
-                    || album
-                        .as_deref()
-                        .map(|a| a.to_lowercase().contains(&q_lower))
-                        .unwrap_or(false);
-                if matched {
-                    if let Ok(t) = serde_json::from_str::<Track>(&json) {
-                        tracks.push(t);
-                        if tracks.len() >= 50 {
-                            break;
-                        }
+        for (title, artist, album, json) in track_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .flatten()
+        {
+            let matched = title.to_lowercase().contains(&q_lower)
+                || artist.to_lowercase().contains(&q_lower)
+                || album
+                    .as_deref()
+                    .map(|a| a.to_lowercase().contains(&q_lower))
+                    .unwrap_or(false);
+            if matched {
+                if let Ok(t) = serde_json::from_str::<Track>(&json) {
+                    tracks.push(t);
+                    if tracks.len() >= 50 {
+                        break;
                     }
                 }
             }
@@ -871,45 +873,46 @@ impl Database {
              FROM local_tracks
              ORDER BY added_at DESC",
         )?;
-        for row in local_stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<i64>>(5)?,
-                r.get::<_, Option<String>>(6)?,
-            ))
-        })? {
-            if let Ok((id, path, title, artist, album, duration_ms, cover)) = row {
-                let matched = title.to_lowercase().contains(&q_lower)
-                    || artist.to_lowercase().contains(&q_lower)
-                    || album
-                        .as_deref()
-                        .map(|a| a.to_lowercase().contains(&q_lower))
-                        .unwrap_or(false);
-                if matched && !tracks.iter().any(|t| t.id == id) {
-                    let cover_url = cover.map(|_| crate::media_protocol::media_url("cover", &id));
-                    tracks.push(Track {
-                        id: id.clone(),
-                        provider: "local".to_string(),
-                        provider_id: id,
-                        title,
-                        artists: vec![ArtistRef {
-                            id: None,
-                            name: artist,
-                        }],
-                        album: album.map(|name| AlbumRef { id: None, name }),
-                        duration_ms,
-                        cover_url,
-                        is_local: true,
-                        local_path: Some(path),
-                    });
-                    local_count += 1;
-                    if local_count >= 50 {
-                        break;
-                    }
+        for (id, path, title, artist, album, duration_ms, cover) in local_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })?
+            .flatten()
+        {
+            let matched = title.to_lowercase().contains(&q_lower)
+                || artist.to_lowercase().contains(&q_lower)
+                || album
+                    .as_deref()
+                    .map(|a| a.to_lowercase().contains(&q_lower))
+                    .unwrap_or(false);
+            if matched && !tracks.iter().any(|t| t.id == id) {
+                let cover_url = cover.map(|_| crate::media_protocol::media_url("cover", &id));
+                tracks.push(Track {
+                    id: id.clone(),
+                    provider: "local".to_string(),
+                    provider_id: id,
+                    title,
+                    artists: vec![ArtistRef {
+                        id: None,
+                        name: artist,
+                    }],
+                    album: album.map(|name| AlbumRef { id: None, name }),
+                    duration_ms,
+                    cover_url,
+                    is_local: true,
+                    local_path: Some(path),
+                });
+                local_count += 1;
+                if local_count >= 50 {
+                    break;
                 }
             }
         }
@@ -1262,17 +1265,18 @@ impl Database {
             "SELECT path, id, size, mtime FROM local_tracks WHERE folder = ?",
         )?;
         let mut map = HashMap::new();
-        for row in stmt.query_map(params![folder], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })? {
-            if let Ok((path, id, size, mtime)) = row {
-                map.insert(path, (id, size, mtime));
-            }
+        for (path, id, size, mtime) in stmt
+            .query_map(params![folder], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .flatten()
+        {
+            map.insert(path, (id, size, mtime));
         }
         Ok(map)
     }

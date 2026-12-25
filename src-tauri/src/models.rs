@@ -64,7 +64,7 @@ pub struct HistoryEntry {
     pub skipped: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct YtmAccountStatus {
     pub signed_in: bool,
@@ -77,19 +77,8 @@ pub struct YtmAccountStatus {
     pub data_sync_id: Option<String>,
 }
 
-impl Default for YtmAccountStatus {
-    fn default() -> Self {
-        Self {
-            signed_in: false,
-            display_name: None,
-            handle: None,
-            email: None,
-            avatar_url: None,
-            is_premium: false,
-            channel_id: None,
-            data_sync_id: None,
-        }
-    }
+fn default_one_f32() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +88,18 @@ pub struct AudioEffects {
     pub preset: String,
     pub bass: f32,
     pub reverb: f32,
+    #[serde(default)]
+    pub clarity: f32,
+    #[serde(default)]
+    pub surround: f32,
+    #[serde(default)]
+    pub crossfeed: bool,
+    #[serde(default = "default_one_f32")]
+    pub eq_q: f32,
+    #[serde(default)]
+    pub balance: f32,
+    #[serde(default = "default_true")]
+    pub limiter_enabled: bool,
     pub speed: f32,
     pub pitch: f32,
     pub spatial8d: f32,
@@ -112,6 +113,12 @@ impl Default for AudioEffects {
             preset: "flat".to_string(),
             bass: 0.0,
             reverb: 0.0,
+            clarity: 0.0,
+            surround: 0.0,
+            crossfeed: false,
+            eq_q: 1.0,
+            balance: 0.0,
+            limiter_enabled: true,
             speed: 1.0,
             pitch: 0.0,
             spatial8d: 0.0,
@@ -561,5 +568,29 @@ mod tests {
         assert!(parsed.gapless);
         assert_eq!(parsed.crossfade_secs, 0.0);
         assert!(parsed.output_device_id.is_empty());
+    }
+
+    #[test]
+    fn test_audio_effects_deserializes_legacy_json_with_new_defaults() {
+        let legacy_json = r#"{
+            "eq": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            "preset": "flat",
+            "bass": 2.0,
+            "reverb": 0.1,
+            "speed": 1.0,
+            "pitch": 0.0,
+            "spatial8d": 0.0,
+            "enabled": true
+        }"#;
+        let parsed: AudioEffects = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.clarity, 0.0);
+        assert_eq!(parsed.surround, 0.0);
+        assert!(!parsed.crossfeed);
+        assert_eq!(parsed.eq_q, 1.0);
+        assert_eq!(parsed.balance, 0.0);
+        assert!(parsed.limiter_enabled);
+        assert_eq!(parsed.bass, 2.0);
+        assert_eq!(parsed.reverb, 0.1);
+        assert!(parsed.enabled);
     }
 }

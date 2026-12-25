@@ -14,11 +14,11 @@ Ultra-lightweight modern desktop music player built with **Tauri v2 (Rust)**, **
   - **LRCLIB** synced/plain lyrics + **YouTube Music** (`MPLYt...`) fallback cached in SQLite with persistent per-track timing offsets (`±0.2s` nudge) and click-to-seek (`src-tauri/src/lyrics/`).
   - Native Rust local music indexer (`walkdir` + `lofty`) with incremental `(size, mtime)` scanning, embedded album art extraction served at `neiro-media://cover/<id>`, native Windows folder picker (`tauri-plugin-dialog`), and deferred 4s startup rescan.
 - **Audio DSP & OS Integrations**:
-  - Web Audio graph (`src/lib/audio/engine.ts`): Sub-bass shelf, 10-band EQ (`32 Hz–16 kHz`) + presets, procedural room Reverb (`ConvolverNode`), 8D Spatial Orbit (`StereoPannerNode` + `0.12 Hz` LFO), and `-14 dBFS` Loudness Normalization persisted to SQLite.
-  - Offline downloads manager (`src-tauri/src/downloads/`) with live progress, cancellation, optional `ffmpeg` transcoding (`original`, `m4a`, `mp3`), and offline-first playback.
+  - Web Audio DSP engine (`src/lib/audio/engine.ts`) with a clean-room MIT `AudioWorkletProcessor` (`public/worklets/neiro-dsp.worklet.js`): automatic EQ preamp headroom, sub-bass shelf, 10-band proportional-Q EQ (`32 Hz–16 kHz`) + tuned presets, HF Clarity harmonic exciter (`>2.2 kHz`), band-limited M/S Surround widener (`>150 Hz`; bass stays mono), BS2B-style headphone crossfeed, damped algorithmic plate reverb, attenuation-only L/R balance, 4 ms stereo look-ahead safety limiter (`-0.5 dBFS`), clickless 15 ms wet/dry bypass, logarithmic `-60 dB..0 dB` volume taper, 8D Spatial Orbit, and instant ReplayGain / R128 + K-weighted loudness normalization.
+  - Offline downloads manager (`src-tauri/src/downloads/`) with bounded concurrency (`2` simultaneous jobs), live progress, cancellation, optional `ffmpeg` transcoding (`original`, `m4a`, `mp3`), and offline-first playback.
   - Windows SMTC media controls (`navigator.mediaSession`) and optional Discord Rich Presence (`discord-rich-presence`).
 
-## Measured Footprint Benchmarks (Windows 11 x64 — Current App `v0.4.0`, Baseline `v0.1.0` Release)
+## Measured Footprint Benchmarks (Windows 11 x64 — Current App `v0.7.0`, Baseline `v0.1.0` Release)
 
 | Metric | Neiro (`v0.1.0` Release) |
 |---|---|
@@ -44,8 +44,14 @@ pnpm.cmd tauri dev
 # Typecheck & Svelte diagnostics
 pnpm.cmd check
 
-# Run Rust unit tests (45 tests across DB, YTM auth/InnerTube, media range/cache, LRC, local scanner, downloads & managed tools)
+# Run AudioWorklet DSP unit tests (12 tests at 44.1 kHz & 48 kHz)
+pnpm.cmd test:dsp
+
+# Run Rust unit tests (67 tests across DB, YTM auth/InnerTube, media range/cache, LRC, local scanner & ReplayGain/R128, downloads & managed tools)
 pnpm.cmd test:rust
+
+# Run Rust clippy lints
+cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
 # Build production LTO binary & Windows NSIS installer
 pnpm.cmd build:installer

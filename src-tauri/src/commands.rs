@@ -151,8 +151,10 @@ pub fn library_liked_ids(db: State<'_, Database>) -> AppResult<Vec<String>> {
 }
 
 #[tauri::command]
-pub fn library_liked(db: State<'_, Database>) -> AppResult<Vec<Track>> {
-    db.list_liked_tracks()
+pub async fn library_liked(app: AppHandle) -> AppResult<Vec<Track>> {
+    tokio::task::spawn_blocking(move || app.state::<Database>().list_liked_tracks())
+        .await
+        .map_err(|e| AppError::Internal(format!("library_liked task failed: {e}")))?
 }
 
 fn sync_like_to_ytm(app: &AppHandle, db: &Database, track: &Track, liked: bool) {
@@ -201,8 +203,11 @@ pub fn library_set_like(
 }
 
 #[tauri::command]
-pub fn library_history(db: State<'_, Database>, limit: Option<i64>) -> AppResult<Vec<HistoryEntry>> {
-    db.list_history(limit.unwrap_or(50))
+pub async fn library_history(app: AppHandle, limit: Option<i64>) -> AppResult<Vec<HistoryEntry>> {
+    let lim = limit.unwrap_or(50);
+    tokio::task::spawn_blocking(move || app.state::<Database>().list_history(lim))
+        .await
+        .map_err(|e| AppError::Internal(format!("library_history task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -221,8 +226,10 @@ pub fn library_clear_history(db: State<'_, Database>) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn library_search(db: State<'_, Database>, query: String) -> AppResult<LibrarySearchResult> {
-    db.search_local_library(&query)
+pub async fn library_search(app: AppHandle, query: String) -> AppResult<LibrarySearchResult> {
+    tokio::task::spawn_blocking(move || app.state::<Database>().search_local_library(&query))
+        .await
+        .map_err(|e| AppError::Internal(format!("library_search task failed: {e}")))?
 }
 
 #[tauri::command]

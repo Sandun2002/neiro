@@ -2,6 +2,7 @@
   import { EQ_FREQUENCIES, EQ_PRESETS } from "$lib/audio/engine";
   import { appStore } from "$lib/stores/app.svelte";
   import { playerStore } from "$lib/stores/player.svelte";
+  import { DEFAULT_SETTINGS } from "$lib/types";
   import { formatArtists, formatDurationMs } from "$lib/utils/format";
   import CoverImage from "./CoverImage.svelte";
   import Icon from "./Icon.svelte";
@@ -25,7 +26,19 @@
       preset: key,
       eq: [...preset.eq],
       bass: preset.bass ?? fx.bass,
+      clarity: preset.clarity ?? fx.clarity,
+      surround: preset.surround ?? fx.surround,
+      reverb: preset.reverb ?? fx.reverb,
+      eqQ: preset.eqQ ?? fx.eqQ,
+      crossfeed: preset.crossfeed ?? fx.crossfeed,
       enabled: true,
+    });
+  }
+
+  function resetAllEffects() {
+    void playerStore.updateEffects({
+      ...DEFAULT_SETTINGS.effects,
+      eq: [...DEFAULT_SETTINGS.effects.eq],
     });
   }
 
@@ -36,6 +49,12 @@
       preset: "custom",
       eq: nextEq,
     });
+  }
+
+  function formatBalance(val: number): string {
+    const pct = Math.round(Math.abs(val) * 100);
+    if (pct === 0) return "Center";
+    return val < 0 ? `${pct}% L` : `${pct}% R`;
   }
 </script>
 
@@ -234,15 +253,24 @@
               <div class="text-sm font-semibold text-[var(--fg-0)]">Web Audio DSP</div>
               <div class="text-[11px] text-[var(--fg-2)]">10-band equalizer & spatial stage</div>
             </div>
-            <button
-              type="button"
-              onclick={() => void playerStore.updateEffects({ enabled: !fx.enabled })}
-              class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition {fx.enabled
-                ? 'bg-[var(--accent)] text-[var(--on-accent)]'
-                : 'bg-white/[0.07] text-[var(--fg-2)]'}"
-            >
-              {fx.enabled ? "Active" : "Bypass"}
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                onclick={resetAllEffects}
+                class="px-2 py-1 rounded-full text-[10px] font-medium bg-white/[0.05] text-[var(--fg-2)] hover:text-[var(--fg-0)] hover:bg-white/[0.1] transition"
+              >
+                Reset All
+              </button>
+              <button
+                type="button"
+                onclick={() => void playerStore.updateEffects({ enabled: !fx.enabled })}
+                class="px-2.5 py-1 rounded-full text-[11px] font-semibold transition {fx.enabled
+                  ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                  : 'bg-white/[0.07] text-[var(--fg-2)]'}"
+              >
+                {fx.enabled ? "Active" : "Bypass"}
+              </button>
+            </div>
           </div>
 
           <!-- Presets -->
@@ -350,7 +378,47 @@
 
             <div>
               <div class="flex justify-between text-xs mb-1">
-                <span class="text-[var(--fg-1)]">Atmospheric Reverb</span>
+                <span class="text-[var(--fg-1)]">Clarity (HF Exciter)</span>
+                <span class="font-mono-num text-[var(--fg-0)]">{Math.round((fx.clarity ?? 0) * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={fx.clarity ?? 0}
+                aria-label="Clarity"
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    clarity: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">Surround (M/S Width)</span>
+                <span class="font-mono-num text-[var(--fg-0)]">{Math.round((fx.surround ?? 0) * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={fx.surround ?? 0}
+                aria-label="Surround"
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    surround: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">Ambience (Reverb)</span>
                 <span class="font-mono-num text-[var(--fg-0)]">{Math.round(fx.reverb * 100)}%</span>
               </div>
               <input
@@ -359,10 +427,57 @@
                 max="1"
                 step="0.05"
                 value={fx.reverb}
-                aria-label="Atmospheric Reverb"
+                aria-label="Ambience (Reverb)"
                 oninput={(e) =>
                   void playerStore.updateEffects({
                     reverb: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">EQ Focus (Q)</span>
+                <span class="font-mono-num text-[var(--fg-0)]">{(fx.eqQ ?? 1).toFixed(1)}×</span>
+              </div>
+              <input
+                type="range"
+                min="0.5"
+                max="3"
+                step="0.1"
+                value={fx.eqQ ?? 1}
+                aria-label="EQ Focus (Q)"
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    eqQ: Number((e.currentTarget as HTMLInputElement).value),
+                  })}
+                class="neiro-range w-full"
+              />
+            </div>
+
+            <div>
+              <div class="flex justify-between text-xs mb-1">
+                <span class="text-[var(--fg-1)]">L/R Balance</span>
+                <button
+                  type="button"
+                  onclick={() => void playerStore.updateEffects({ balance: 0 })}
+                  title="Click to reset balance to center"
+                  class="font-mono-num text-[var(--fg-0)] hover:text-[var(--accent)] transition"
+                >
+                  {formatBalance(fx.balance ?? 0)}
+                </button>
+              </div>
+              <input
+                type="range"
+                min="-1"
+                max="1"
+                step="0.05"
+                value={fx.balance ?? 0}
+                aria-label="L/R Balance"
+                oninput={(e) =>
+                  void playerStore.updateEffects({
+                    balance: Number((e.currentTarget as HTMLInputElement).value),
                   })}
                 class="neiro-range w-full"
               />
@@ -386,6 +501,36 @@
                   })}
                 class="neiro-range w-full"
               />
+            </div>
+
+            <div class="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs text-[var(--fg-1)]">Headphone Crossfeed (BS2B)</span>
+                <button
+                  type="button"
+                  onclick={() => void playerStore.updateEffects({ crossfeed: !fx.crossfeed })}
+                  aria-pressed={Boolean(fx.crossfeed)}
+                  class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition {fx.crossfeed
+                    ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                    : 'bg-white/[0.06] text-[var(--fg-2)]'}"
+                >
+                  {fx.crossfeed ? "On" : "Off"}
+                </button>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-xs text-[var(--fg-1)]">True-Peak Safety Limiter</span>
+                <button
+                  type="button"
+                  onclick={() =>
+                    void playerStore.updateEffects({ limiterEnabled: !(fx.limiterEnabled ?? true) })}
+                  aria-pressed={fx.limiterEnabled ?? true}
+                  class="px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition {(fx.limiterEnabled ?? true)
+                    ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                    : 'bg-white/[0.06] text-[var(--fg-2)]'}"
+                >
+                  {(fx.limiterEnabled ?? true) ? "On" : "Off"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

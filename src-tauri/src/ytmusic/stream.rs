@@ -747,6 +747,7 @@ async fn run_ytdlp(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_ytdlp_inner(
     video_id: &str,
     fmt: &str,

@@ -2,18 +2,87 @@ import type { AudioEffects } from "$lib/types";
 
 export const EQ_FREQUENCIES = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 
-export const EQ_PRESETS: Record<string, { label: string; eq: number[]; bass?: number }> = {
-  flat: { label: "Flat", eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bass: 0 },
-  bass_boost: { label: "Bass Boost", eq: [6, 5, 4, 2, 0, 0, 0, 1, 2, 2], bass: 4 },
-  vocal: { label: "Vocal", eq: [-2, -1, 0, 2, 4, 4, 3, 2, 1, 0], bass: 0 },
-  acoustic: { label: "Acoustic", eq: [2, 2, 1, 0, 1, 2, 2, 3, 2, 1], bass: 1 },
-  electronic: { label: "Electronic", eq: [4, 4, 2, 0, -1, 1, 2, 4, 4, 3], bass: 3 },
-  late_night: { label: "Late Night", eq: [-3, -1, 1, 2, 2, 1, 1, 0, -1, -2], bass: 0 },
+export interface EqPreset {
+  label: string;
+  eq: number[];
+  bass?: number;
+  clarity?: number;
+  surround?: number;
+  reverb?: number;
+  eqQ?: number;
+  crossfeed?: boolean;
+}
+
+export const EQ_PRESETS: Record<string, EqPreset> = {
+  flat: {
+    label: "Flat",
+    eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    bass: 0,
+    clarity: 0,
+    surround: 0,
+    reverb: 0,
+    eqQ: 1,
+    crossfeed: false,
+  },
+  studio_clarity: {
+    label: "Studio Clarity",
+    eq: [0, 0, 0, 0, 0, 1, 1, 2, 2, 1],
+    bass: 0,
+    clarity: 0.25,
+    surround: 0.15,
+    reverb: 0,
+    eqQ: 1,
+  },
+  bass_boost: {
+    label: "Bass Boost",
+    eq: [6, 5, 4, 2, 0, 0, 0, 1, 2, 2],
+    bass: 4,
+    clarity: 0.15,
+    surround: 0,
+    reverb: 0,
+  },
+  vocal: {
+    label: "Vocal",
+    eq: [-2, -1, 0, 2, 4, 4, 3, 2, 1, 0],
+    bass: 0,
+    clarity: 0.2,
+    surround: 0,
+    reverb: 0.1,
+  },
+  acoustic: {
+    label: "Acoustic",
+    eq: [2, 2, 1, 0, 1, 2, 2, 3, 2, 1],
+    bass: 1,
+    clarity: 0.2,
+    surround: 0.2,
+    reverb: 0.15,
+  },
+  electronic: {
+    label: "Electronic",
+    eq: [4, 4, 2, 0, -1, 1, 2, 4, 4, 3],
+    bass: 3,
+    clarity: 0.3,
+    surround: 0.25,
+    reverb: 0,
+  },
+  late_night: {
+    label: "Late Night",
+    eq: [-3, -1, 1, 2, 2, 1, 1, 0, -1, -2],
+    bass: 0,
+    clarity: 0.1,
+    surround: 0,
+    reverb: 0,
+    crossfeed: true,
+  },
 };
 
 export interface AudioTimeUpdate {
   currentTime: number;
   duration: number;
+}
+
+interface SinkAudioContext extends AudioContext {
+  setSinkId?: (sinkId: string) => Promise<void>;
 }
 
 interface AudioDeck {
@@ -25,23 +94,12 @@ interface AudioDeck {
   ready: boolean;
 }
 
-function createRoomImpulse(ctx: AudioContext, durationSecs = 1.8, decay = 2.6): AudioBuffer {
-  const rate = ctx.sampleRate;
-  const length = Math.floor(rate * durationSecs);
-  const impulse = ctx.createBuffer(2, length, rate);
-  for (let ch = 0; ch < 2; ch++) {
-    const data = impulse.getChannelData(ch);
-    for (let i = 0; i < length; i++) {
-      const env = Math.pow(1 - i / length, decay);
-      data[i] = (Math.random() * 2 - 1) * env;
-    }
-  }
-  return impulse;
-}
-
 /**
- * Web Audio DSP playback engine:
- * source -> bass shelf -> 10-band EQ -> dry/wet Reverb -> 8D Spatial Orbit Panner -> Loudness Normalization -> Gain -> Analyser -> destination.
+ * Web Audio DSP playback engine (statically wired for clickless bypass):
+ * source -> autoPreampGain -> bass shelf -> 10-band Proportional-Q EQ
+ *        -> NeiroDspWorkletNode (Clarity, Surround >150 Hz, BS2B Crossfeed, Plate Reverb, Balance, Look-ahead Limiter)
+ *        -> 8D Spatial Orbit Panner -> Loudness Normalization -> Log Volume -> Analyser -> destination.
+ * Side-chain: mixerGain -> K-weighted shelf/HPF -> loudnessAnalyser.
  */
 export class AudioEngine {
   private deckA: AudioDeck;
@@ -49,22 +107,22 @@ export class AudioEngine {
   private activeDeck: AudioDeck;
   private ctx: AudioContext | null = null;
   private mixerGain: GainNode | null = null;
+  private preampGain: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private bassFilter: BiquadFilterNode | null = null;
-  private dryGain: GainNode | null = null;
-  private wetGain: GainNode | null = null;
-  private convolver: ConvolverNode | null = null;
+  private dspWorklet: AudioWorkletNode | null = null;
+  private workletLoading = false;
   private panner: StereoPannerNode | null = null;
   private orbitOsc: OscillatorNode | null = null;
   private orbitDepth: GainNode | null = null;
-  private limiter: DynamicsCompressorNode | null = null;
   private normGain: GainNode | null = null;
   private gainNode: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private kWeightShelf: BiquadFilterNode | null = null;
+  private kWeightHp: BiquadFilterNode | null = null;
   private loudnessAnalyser: AnalyserNode | null = null;
   private timeDomainBuf: Float32Array<ArrayBuffer> | null = null;
   private lastEffects: AudioEffects | null = null;
-  private dspEngaged = false;
   private normDb = 0;
   private targetVolume = 1;
   private targetMuted = false;
@@ -328,6 +386,20 @@ export class AudioEngine {
   async setOutputDevice(deviceId: string): Promise<boolean> {
     const targetId = deviceId || "";
     this.selectedDeviceId = targetId;
+
+    if (this.ctx) {
+      const sinkCtx = this.ctx as SinkAudioContext;
+      if (typeof sinkCtx.setSinkId === "function") {
+        try {
+          await sinkCtx.setSinkId(targetId);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    }
+
     type SinkAudio = HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
     const elA = this.deckA.audio as SinkAudio;
     const elB = this.deckB.audio as SinkAudio;
@@ -374,59 +446,47 @@ export class AudioEngine {
     }
   }
 
-  private isEffectsNeutral(effects: AudioEffects | null): boolean {
-    if (!effects || !effects.enabled) return true;
-    return (
-      effects.bass === 0 &&
-      effects.reverb === 0 &&
-      effects.spatial8d === 0 &&
-      effects.eq.every((g) => g === 0)
-    );
+  private postWorkletParams(effects: AudioEffects | null): void {
+    if (!this.dspWorklet) return;
+    this.dspWorklet.port.postMessage({
+      enabled: effects ? effects.enabled : true,
+      clarity: effects ? Math.min(1, Math.max(0, effects.clarity ?? 0)) : 0,
+      surround: effects ? Math.min(1, Math.max(0, effects.surround ?? 0)) : 0,
+      crossfeed: effects ? Boolean(effects.crossfeed) : false,
+      reverb: effects ? Math.min(1, Math.max(0, effects.reverb ?? 0)) : 0,
+      balance: effects ? Math.min(1, Math.max(-1, effects.balance ?? 0)) : 0,
+      limiterEnabled: effects ? (effects.limiterEnabled ?? true) : true,
+    });
   }
 
-  private rewireGraph(engageDsp: boolean): void {
-    if (!this.mixerGain || !this.normGain) return;
+  private async initWorklet(ctx: AudioContext): Promise<void> {
+    if (this.dspWorklet || this.workletLoading || !ctx.audioWorklet) return;
+    this.workletLoading = true;
     try {
-      this.mixerGain.disconnect();
-    } catch {
-      // ignore if not connected
-    }
-    try {
-      this.panner?.disconnect();
-    } catch {
-      // ignore
-    }
-    try {
-      this.limiter?.disconnect();
-    } catch {
-      // ignore
-    }
-
-    if (!engageDsp || !this.bassFilter || !this.dryGain || !this.convolver || !this.panner || !this.limiter) {
-      // True bit-clean bypass: mixerGain -> normGain -> gainNode -> analyser -> destination
-      this.mixerGain.connect(this.normGain);
-      if (this.loudnessAnalyser) {
-        this.mixerGain.connect(this.loudnessAnalyser);
+      await ctx.audioWorklet.addModule("/worklets/neiro-dsp.worklet.js");
+      if (this.ctx !== ctx) return;
+      const worklet = new AudioWorkletNode(ctx, "neiro-dsp-processor", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      const lastEq = this.eqFilters[this.eqFilters.length - 1];
+      if (lastEq && this.panner) {
+        lastEq.connect(worklet);
+        worklet.connect(this.panner);
+        try {
+          lastEq.disconnect(this.panner);
+        } catch {
+          // ignore if already disconnected
+        }
       }
-      this.dspEngaged = false;
-      return;
+      this.dspWorklet = worklet;
+      this.postWorkletParams(this.lastEffects);
+    } catch {
+      // Fallback: keep direct lastEq -> panner connection intact
+    } finally {
+      this.workletLoading = false;
     }
-
-    if (this.loudnessAnalyser) {
-      this.mixerGain.connect(this.loudnessAnalyser);
-    }
-    let node: AudioNode = this.mixerGain;
-    node.connect(this.bassFilter);
-    node = this.bassFilter;
-    for (const f of this.eqFilters) {
-      node.connect(f);
-      node = f;
-    }
-    node.connect(this.dryGain);
-    node.connect(this.convolver);
-    this.panner.connect(this.limiter);
-    this.limiter.connect(this.normGain);
-    this.dspEngaged = true;
   }
 
   private ensureGraph(): void {
@@ -435,6 +495,13 @@ export class AudioEngine {
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx({ latencyHint: "playback" });
+    if (this.selectedDeviceId) {
+      const sinkCtx = ctx as SinkAudioContext;
+      if (typeof sinkCtx.setSinkId === "function") {
+        void sinkCtx.setSinkId(this.selectedDeviceId).catch(() => {});
+      }
+    }
+
     const mixerGain = ctx.createGain();
     mixerGain.gain.value = 1;
 
@@ -454,6 +521,9 @@ export class AudioEngine {
     this.deckB.source = sourceB;
     this.deckB.gain = gainB;
 
+    const preampGain = ctx.createGain();
+    preampGain.gain.value = 1;
+
     const bass = ctx.createBiquadFilter();
     bass.type = "lowshelf";
     bass.frequency.value = 85;
@@ -463,17 +533,10 @@ export class AudioEngine {
       const f = ctx.createBiquadFilter();
       f.type = idx === 0 ? "lowshelf" : idx === EQ_FREQUENCIES.length - 1 ? "highshelf" : "peaking";
       f.frequency.value = freq;
-      f.Q.value = 1.4;
+      f.Q.value = 0.7;
       f.gain.value = 0;
       return f;
     });
-
-    const dryGain = ctx.createGain();
-    dryGain.gain.value = 1;
-    const wetGain = ctx.createGain();
-    wetGain.gain.value = 0;
-    const convolver = ctx.createConvolver();
-    convolver.buffer = createRoomImpulse(ctx);
 
     const panner = ctx.createStereoPanner();
     panner.pan.value = 0;
@@ -485,13 +548,6 @@ export class AudioEngine {
     orbitOsc.connect(orbitDepth);
     orbitDepth.connect(panner.pan);
     orbitOsc.start();
-
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -1.0;
-    limiter.knee.value = 0;
-    limiter.ratio.value = 20;
-    limiter.attack.value = 0.002;
-    limiter.release.value = 0.05;
 
     const normGain = ctx.createGain();
     normGain.gain.value = Math.pow(10, this.normDb / 20);
@@ -507,18 +563,41 @@ export class AudioEngine {
     gain.gain.value = this.effectiveOutputGain();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
+
+    // K-weighted side-chain loudness metering (BS.1770 approximation, not in audible path)
+    const kWeightShelf = ctx.createBiquadFilter();
+    kWeightShelf.type = "highshelf";
+    kWeightShelf.frequency.value = 1681.97;
+    kWeightShelf.gain.value = 4.0;
+    kWeightShelf.Q.value = 0.707;
+
+    const kWeightHp = ctx.createBiquadFilter();
+    kWeightHp.type = "highpass";
+    kWeightHp.frequency.value = 38.13;
+    kWeightHp.Q.value = 0.5;
+
     const loudnessAnalyser = ctx.createAnalyser();
     loudnessAnalyser.fftSize = 1024;
     this.timeDomainBuf = new Float32Array(new ArrayBuffer(loudnessAnalyser.fftSize * 4));
 
-    convolver.connect(wetGain);
-    dryGain.connect(panner);
-    wetGain.connect(panner);
-
-    mixerGain.connect(loudnessAnalyser);
+    // Statically wired audible path (worklet splices between last EQ filter and panner once loaded)
+    mixerGain.connect(preampGain);
+    preampGain.connect(bass);
+    let node: AudioNode = bass;
+    for (const f of filters) {
+      node.connect(f);
+      node = f;
+    }
+    node.connect(panner);
+    panner.connect(normGain);
     normGain.connect(gain);
     gain.connect(analyser);
     analyser.connect(ctx.destination);
+
+    // Side-chain K-weighted loudness meter
+    mixerGain.connect(kWeightShelf);
+    kWeightShelf.connect(kWeightHp);
+    kWeightHp.connect(loudnessAnalyser);
 
     this.deckA.audio.volume = 1;
     this.deckA.audio.muted = false;
@@ -527,28 +606,34 @@ export class AudioEngine {
 
     this.ctx = ctx;
     this.mixerGain = mixerGain;
+    this.preampGain = preampGain;
     this.bassFilter = bass;
     this.eqFilters = filters;
-    this.dryGain = dryGain;
-    this.wetGain = wetGain;
-    this.convolver = convolver;
     this.panner = panner;
     this.orbitOsc = orbitOsc;
     this.orbitDepth = orbitDepth;
-    this.limiter = limiter;
     this.normGain = normGain;
     this.gainNode = gain;
     this.analyser = analyser;
+    this.kWeightShelf = kWeightShelf;
+    this.kWeightHp = kWeightHp;
     this.loudnessAnalyser = loudnessAnalyser;
 
-    this.rewireGraph(!this.isEffectsNeutral(this.lastEffects));
     if (this.lastEffects) {
       this.applyEffects(this.lastEffects);
     }
+    void this.initWorklet(ctx);
+  }
+
+  private volumeToGain(v: number): number {
+    const clamped = Math.min(1, Math.max(0, v));
+    if (clamped <= 0.001) return 0;
+    // Maps [0, 1] -> [-60 dB, 0 dB] smoothly with perceptual loudness feel
+    return Math.pow(10, ((clamped - 1) * 60) / 20);
   }
 
   private effectiveOutputGain(): number {
-    return this.targetMuted ? 0 : this.targetVolume;
+    return this.targetMuted ? 0 : this.volumeToGain(this.targetVolume);
   }
 
   private applyRateToElement(target: HTMLAudioElement = this.audio): void {
@@ -1020,9 +1105,10 @@ export class AudioEngine {
       this.deckB.audio.muted = false;
       this.rampGain(this.effectiveOutputGain(), 0.02);
     } else {
-      this.deckA.audio.volume = muted ? 0 : clamped;
+      const elVol = muted ? 0 : this.volumeToGain(clamped);
+      this.deckA.audio.volume = elVol;
       this.deckA.audio.muted = muted;
-      this.deckB.audio.volume = muted ? 0 : clamped;
+      this.deckB.audio.volume = elVol;
       this.deckB.audio.muted = muted;
     }
   }
@@ -1056,29 +1142,37 @@ export class AudioEngine {
     this.applyRateToElement(this.deckB.audio);
 
     if (!this.ctx) return;
-    const desired = !this.isEffectsNeutral(effects);
-    if (this.dspEngaged !== desired) {
-      this.rewireGraph(desired);
-    }
 
     const now = this.ctx.currentTime;
     const active = effects.enabled;
+    const qMult = Math.min(3, Math.max(0.5, effects.eqQ ?? 1));
+
+    // Automatic preamp headroom to prevent EQ / bass clipping (capped at -18 dB)
+    const maxEqBoost = active
+      ? Math.max(0, ...effects.eq.map((g) => Math.min(12, Math.max(-12, g))))
+      : 0;
+    const bassBoost = active ? Math.min(12, Math.max(0, effects.bass)) : 0;
+    if (this.preampGain) {
+      const preampDb = -Math.min(18, maxEqBoost + bassBoost * 0.65);
+      this.preampGain.gain.setTargetAtTime(Math.pow(10, preampDb / 20), now, 0.025);
+    }
 
     this.eqFilters.forEach((filter, i) => {
       const targetGain = active ? Math.min(12, Math.max(-12, effects.eq[i] ?? 0)) : 0;
       filter.gain.setTargetAtTime(targetGain, now, 0.02);
+      if (i > 0 && i < EQ_FREQUENCIES.length - 1) {
+        const absGain = Math.abs(targetGain);
+        // Narrower Q for larger boosts/cuts, wider/musical Q for gentle tweaks
+        const baseQ = absGain < 6 ? 0.7 + (absGain / 6) * 0.9 : 1.6;
+        filter.Q.setTargetAtTime(baseQ * qMult, now, 0.02);
+      }
     });
 
     if (this.bassFilter) {
-      const targetBass = active ? Math.min(12, Math.max(0, effects.bass)) : 0;
-      this.bassFilter.gain.setTargetAtTime(targetBass, now, 0.02);
+      this.bassFilter.gain.setTargetAtTime(bassBoost, now, 0.02);
     }
 
-    if (this.wetGain && this.dryGain) {
-      const reverb = active ? Math.min(1, Math.max(0, effects.reverb)) : 0;
-      this.wetGain.gain.setTargetAtTime(reverb * 0.65, now, 0.03);
-      this.dryGain.gain.setTargetAtTime(1 - reverb * 0.25, now, 0.03);
-    }
+    this.postWorkletParams(effects);
 
     if (this.orbitDepth) {
       const spatial = active ? Math.min(1, Math.max(0, effects.spatial8d)) : 0;
@@ -1111,15 +1205,18 @@ export class AudioEngine {
     this.deckB.source?.disconnect();
     this.deckB.gain?.disconnect();
     this.mixerGain?.disconnect();
+    this.kWeightShelf?.disconnect();
+    this.kWeightHp?.disconnect();
     this.loudnessAnalyser?.disconnect();
+    this.preampGain?.disconnect();
     this.bassFilter?.disconnect();
     this.eqFilters.forEach((f) => f.disconnect());
-    this.dryGain?.disconnect();
-    this.wetGain?.disconnect();
-    this.convolver?.disconnect();
+    if (this.dspWorklet) {
+      this.dspWorklet.port.onmessage = null;
+      this.dspWorklet.disconnect();
+    }
     this.panner?.disconnect();
     this.orbitDepth?.disconnect();
-    this.limiter?.disconnect();
     this.normGain?.disconnect();
     this.gainNode?.disconnect();
     this.analyser?.disconnect();
@@ -1132,18 +1229,19 @@ export class AudioEngine {
     this.deckB.source = null;
     this.deckB.gain = null;
     this.mixerGain = null;
+    this.preampGain = null;
     this.eqFilters = [];
     this.bassFilter = null;
-    this.dryGain = null;
-    this.wetGain = null;
-    this.convolver = null;
+    this.dspWorklet = null;
+    this.workletLoading = false;
     this.panner = null;
     this.orbitOsc = null;
     this.orbitDepth = null;
-    this.limiter = null;
     this.normGain = null;
     this.gainNode = null;
     this.analyser = null;
+    this.kWeightShelf = null;
+    this.kWeightHp = null;
     this.loudnessAnalyser = null;
     this.timeDomainBuf = null;
   }

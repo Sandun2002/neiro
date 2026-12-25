@@ -28,7 +28,7 @@ pub fn protect_secret(plaintext: &[u8]) -> AppResult<Vec<u8>> {
             return Ok(DPAPI_PREFIX.as_bytes().to_vec());
         }
 
-        let mut in_blob = CRYPT_INTEGER_BLOB {
+        let in_blob = CRYPT_INTEGER_BLOB {
             cbData: u32::try_from(plaintext.len())
                 .map_err(|_| AppError::InvalidInput("secret too large for DPAPI".into()))?,
             pbData: plaintext.as_ptr() as *mut u8,
@@ -40,7 +40,7 @@ pub fn protect_secret(plaintext: &[u8]) -> AppResult<Vec<u8>> {
 
         let ok = unsafe {
             CryptProtectData(
-                &mut in_blob,
+                &in_blob,
                 null(),
                 null(),
                 null_mut(),
@@ -106,7 +106,7 @@ pub fn unprotect_secret(blob: &[u8]) -> AppResult<Vec<u8>> {
             return Ok(Vec::new());
         }
 
-        let mut in_blob = CRYPT_INTEGER_BLOB {
+        let in_blob = CRYPT_INTEGER_BLOB {
             cbData: u32::try_from(encrypted.len())
                 .map_err(|_| AppError::InvalidInput("encrypted secret too large".into()))?,
             pbData: if encrypted.is_empty() {
@@ -122,7 +122,7 @@ pub fn unprotect_secret(blob: &[u8]) -> AppResult<Vec<u8>> {
 
         let ok = unsafe {
             CryptUnprotectData(
-                &mut in_blob,
+                &in_blob,
                 null_mut(),
                 null(),
                 null_mut(),

@@ -64,6 +64,12 @@ export interface AudioEffects {
   preset: string;
   bass: number;
   reverb: number;
+  clarity: number;
+  surround: number;
+  crossfeed: boolean;
+  eqQ: number;
+  balance: number;
+  limiterEnabled: boolean;
   speed: number;
   pitch: number;
   spatial8d: number;
@@ -131,6 +137,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     preset: "flat",
     bass: 0,
     reverb: 0,
+    clarity: 0,
+    surround: 0,
+    crossfeed: false,
+    eqQ: 1,
+    balance: 0,
+    limiterEnabled: true,
     speed: 1,
     pitch: 0,
     spatial8d: 0,

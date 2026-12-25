@@ -141,9 +141,11 @@ fn make_etag(id: &str, total_size: Option<u64>) -> String {
     format!("\"neiro-{id}-{}\"", total_size.unwrap_or(0))
 }
 
+type BufferCacheMap = (HashMap<String, Arc<TrackBuffer>>, VecDeque<String>);
+
 #[derive(Default)]
 pub struct AudioBufferCache {
-    entries: RwLock<(HashMap<String, Arc<TrackBuffer>>, VecDeque<String>)>,
+    entries: RwLock<BufferCacheMap>,
     pinned_video_id: RwLock<Option<String>>,
     retry_tokens: RwLock<HashMap<String, String>>,
 }
@@ -1267,7 +1269,7 @@ async fn fill_remaining_buffer(
                     if sleep_cancelable(delay_ms, Some(&buf.cancelled)).await {
                         return Ok(());
                     }
-                    if consecutive_failures % 3 == 0 {
+                    if consecutive_failures.is_multiple_of(3) {
                         ytm.invalidate_stream(video_id).await;
                         if let Ok(fresh) = ytm
                             .resolve_stream_with_quality(video_id, &settings, &db, quality_override)
@@ -1372,6 +1374,7 @@ async fn sleep_cancelable(duration_ms: u64, cancel_flag: Option<&AtomicBool>) ->
     is_cancelled(cancel_flag)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_range_bytes_resilient(
     ytm: &YtMusicService,
     db: &Database,

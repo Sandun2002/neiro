@@ -2,15 +2,17 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use chrono::Utc;
 use lofty::picture::MimeType;
 use lofty::prelude::*;
 use lofty::probe::Probe;
+use lofty::tag::ItemKey;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::db::Database;
 use crate::error::AppResult;
-use crate::models::{LocalTrackRecord, ScanSummary};
+use crate::models::{LocalTrackRecord, LoudnessRecord, ScanSummary};
 
 const SUPPORTED_EXTS: &[&str] = &["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "webm"];
 
@@ -181,7 +183,7 @@ pub fn scan_folder(db: &Database, app_data_dir: &Path, folder: &str) -> AppResul
             .clone()
             .unwrap_or_else(|| format!("local-{}", Uuid::new_v4()));
 
-        let record = extract_track_record(
+        let (record, loudness_opt) = extract_track_record(
             &track_id,
             path,
             &path_str,
@@ -192,6 +194,9 @@ pub fn scan_folder(db: &Database, app_data_dir: &Path, folder: &str) -> AppResul
         );
         if let Some(old_cover) = db.upsert_local_track(&record)? {
             remove_cover_files(app_data_dir, &[old_cover]);
+        }
+        if let Some(loudness) = loudness_opt {
+            db.save_loudness(&loudness)?;
         }
 
         if existing_id.is_some() {
@@ -216,6 +221,47 @@ pub fn scan_folder(db: &Database, app_data_dir: &Path, folder: &str) -> AppResul
     Ok(summary)
 }
 
+pub fn parse_replaygain_db(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_unit = if trimmed.len() >= 2 && trimmed[trimmed.len() - 2..].eq_ignore_ascii_case("db") {
+        trimmed[..trimmed.len() - 2].trim()
+    } else {
+        trimmed
+    };
+    let val = without_unit.parse::<f64>().ok()?;
+    if val.is_finite() && (-60.0..=60.0).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+pub fn parse_r128_track_gain_db(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let q78 = trimmed.parse::<i32>().ok()?;
+    let db = q78 as f64 / 256.0;
+    if db.is_finite() && (-60.0..=60.0).contains(&db) {
+        Some(db)
+    } else {
+        None
+    }
+}
+
+fn parse_replaygain_peak(raw: &str) -> Option<f64> {
+    let val = raw.trim().parse::<f64>().ok()?;
+    if val.is_finite() && (0.0..=2.0).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
 fn extract_track_record(
     id: &str,
     path: &Path,
@@ -224,7 +270,7 @@ fn extract_track_record(
     size: i64,
     mtime: i64,
     cover_root: &Path,
-) -> LocalTrackRecord {
+) -> (LocalTrackRecord, Option<LoudnessRecord>) {
     let (fallback_artist, fallback_title) = parse_filename_fallback(path);
     let format = path
         .extension()
@@ -237,6 +283,8 @@ fn extract_track_record(
     let mut album: Option<String> = None;
     let mut duration_ms: Option<i64> = None;
     let mut cover: Option<String> = None;
+    let mut lufs: Option<f64> = None;
+    let mut peak: Option<f64> = None;
 
     if let Ok(tagged) = Probe::open(path).and_then(|p| p.read()) {
         let dur = tagged.properties().duration();
@@ -253,6 +301,46 @@ fn extract_track_record(
             }
             if let Some(alb) = tag.album().filter(|s| !s.trim().is_empty()) {
                 album = Some(alb.trim().to_string());
+            }
+
+            for item in tag.items() {
+                let Some(val) = item.value().text() else {
+                    continue;
+                };
+                match item.key() {
+                    ItemKey::ReplayGainTrackGain => {
+                        if let Some(gain_db) = parse_replaygain_db(val) {
+                            lufs = Some(-18.0 - gain_db);
+                        }
+                    }
+                    ItemKey::ReplayGainTrackPeak => {
+                        if let Some(p) = parse_replaygain_peak(val) {
+                            peak = Some(p);
+                        }
+                    }
+                    ItemKey::Unknown(key) if key.eq_ignore_ascii_case("REPLAYGAIN_TRACK_GAIN") => {
+                        if lufs.is_none() {
+                            if let Some(gain_db) = parse_replaygain_db(val) {
+                                lufs = Some(-18.0 - gain_db);
+                            }
+                        }
+                    }
+                    ItemKey::Unknown(key) if key.eq_ignore_ascii_case("R128_TRACK_GAIN") => {
+                        if lufs.is_none() {
+                            if let Some(gain_db) = parse_r128_track_gain_db(val) {
+                                lufs = Some(-23.0 - gain_db);
+                            }
+                        }
+                    }
+                    ItemKey::Unknown(key)
+                        if key.eq_ignore_ascii_case("REPLAYGAIN_TRACK_PEAK") && peak.is_none() =>
+                    {
+                        if let Some(p) = parse_replaygain_peak(val) {
+                            peak = Some(p);
+                        }
+                    }
+                    _ => {}
+                }
             }
 
             if let Some(pic) = tag.pictures().first() {
@@ -272,19 +360,29 @@ fn extract_track_record(
         }
     }
 
-    LocalTrackRecord {
-        id: id.to_string(),
-        path: path_str.to_string(),
-        folder: folder.to_string(),
-        title,
-        artist,
-        album,
-        duration_ms,
-        cover,
-        format,
-        size,
-        mtime,
-    }
+    let loudness = lufs.map(|val| LoudnessRecord {
+        track_id: id.to_string(),
+        lufs: val,
+        peak: peak.unwrap_or(1.0),
+        measured_ms: Utc::now().timestamp_millis(),
+    });
+
+    (
+        LocalTrackRecord {
+            id: id.to_string(),
+            path: path_str.to_string(),
+            folder: folder.to_string(),
+            title,
+            artist,
+            album,
+            duration_ms,
+            cover,
+            format,
+            size,
+            mtime,
+        },
+        loudness,
+    )
 }
 
 #[cfg(test)]
@@ -306,5 +404,23 @@ mod tests {
         let (a2, t2) = parse_filename_fallback(Path::new(r"C:\Music\Instrumental_01.wav"));
         assert_eq!(a2, "Unknown Artist");
         assert_eq!(t2, "Instrumental_01");
+    }
+
+    #[test]
+    fn parses_replaygain_and_r128_tags() {
+        assert_eq!(parse_replaygain_db("-6.42 dB"), Some(-6.42));
+        assert_eq!(parse_replaygain_db("+1.20 dB"), Some(1.2));
+        assert_eq!(parse_replaygain_db("-3.5db"), Some(-3.5));
+        assert_eq!(parse_replaygain_db("0"), Some(0.0));
+        assert_eq!(parse_replaygain_db("not-a-number"), None);
+        assert_eq!(parse_replaygain_db(""), None);
+        assert_eq!(parse_replaygain_db("NaN dB"), None);
+
+        assert_eq!(parse_r128_track_gain_db("-512"), Some(-2.0));
+        assert_eq!(parse_r128_track_gain_db("256"), Some(1.0));
+        assert_eq!(parse_r128_track_gain_db("invalid"), None);
+
+        assert_eq!(parse_replaygain_peak("0.985412"), Some(0.985412));
+        assert_eq!(parse_replaygain_peak("2.5"), None);
     }
 }

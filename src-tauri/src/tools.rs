@@ -45,6 +45,8 @@ struct GitHubRelease {
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 pub fn init_bin_dir(dir: PathBuf) {
@@ -149,6 +151,93 @@ pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<Strin
         }
     }
     None
+}
+
+fn parse_standalone_sha256(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?;
+    if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(token.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn extract_asset_digest_sha256(asset: &GitHubAsset) -> Option<String> {
+    let digest = asset.digest.as_deref()?;
+    let hex = digest
+        .strip_prefix("sha256:")
+        .or_else(|| digest.strip_prefix("SHA256:"))?;
+    if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+async fn resolve_asset_expected_sha256(
+    client: &Client,
+    release: &GitHubRelease,
+    asset: &GitHubAsset,
+) -> AppResult<String> {
+    if let Some(digest_hash) = extract_asset_digest_sha256(asset) {
+        return Ok(digest_hash);
+    }
+
+    let standalone_name = format!("{}.sha256", asset.name);
+    if let Some(sha_asset) = release.assets.iter().find(|a| a.name == standalone_name) {
+        let resp = client
+            .get(&sha_asset.browser_download_url)
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to fetch {standalone_name}: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Internal(format!(
+                "{standalone_name} HTTP {}",
+                resp.status()
+            )));
+        }
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to read {standalone_name}: {e}")))?;
+        return parse_standalone_sha256(&text).ok_or_else(|| {
+            AppError::Internal(format!("Invalid SHA-256 format in {standalone_name}"))
+        });
+    }
+
+    if let Some(sums_asset) = release
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA2-256SUMS" || a.name == "SHA256SUMS")
+    {
+        let resp = client
+            .get(&sums_asset.browser_download_url)
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to fetch {}: {e}", sums_asset.name)))?;
+        if !resp.status().is_success() {
+            return Err(AppError::Internal(format!(
+                "{} HTTP {}",
+                sums_asset.name,
+                resp.status()
+            )));
+        }
+        let sums_text = resp
+            .text()
+            .await
+            .map_err(|e| AppError::Internal(format!("Failed to read {}: {e}", sums_asset.name)))?;
+        return parse_sha256_for_asset(&sums_text, &asset.name).ok_or_else(|| {
+            AppError::Internal(format!(
+                "SHA-256 entry missing for {} in {}",
+                asset.name, sums_asset.name
+            ))
+        });
+    }
+
+    Err(AppError::Internal(format!(
+        "No SHA-256 checksum available for release asset {}",
+        asset.name
+    )))
 }
 
 async fn probe_binary_version(bin: &Path, arg: &str) -> Option<String> {
@@ -287,39 +376,43 @@ async fn update_ytdlp(
     let tmp_path = bin_dir.join("yt-dlp.tmp");
     tokio::fs::write(&tmp_path, &bytes).await?;
 
-    if let Some(sums_asset) = release.assets.iter().find(|a| a.name == "SHA2-256SUMS") {
-        let sums_resp = client
-            .get(&sums_asset.browser_download_url)
-            .send()
-            .await
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp_path);
-                AppError::Internal(format!("Failed to fetch SHA2-256SUMS: {e}"))
-            })?;
-        if !sums_resp.status().is_success() {
+    let Some(sums_asset) = release.assets.iter().find(|a| a.name == "SHA2-256SUMS") else {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AppError::Internal(
+            "SHA2-256SUMS asset missing for yt-dlp release (refusing unverified binary)".to_string(),
+        ));
+    };
+    let sums_resp = client
+        .get(&sums_asset.browser_download_url)
+        .send()
+        .await
+        .map_err(|e| {
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(AppError::Internal(format!(
-                "SHA2-256SUMS HTTP {}",
-                sums_resp.status()
-            )));
-        }
-        let sums_text = sums_resp.text().await.map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            AppError::Internal(format!("Failed to read SHA2-256SUMS: {e}"))
+            AppError::Internal(format!("Failed to fetch SHA2-256SUMS: {e}"))
         })?;
-        let Some(expected) = parse_sha256_for_asset(&sums_text, asset_name) else {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(AppError::Internal(format!(
-                "SHA-256 entry missing for {asset_name}"
-            )));
-        };
-        let actual = format!("{:x}", Sha256::digest(&bytes));
-        if actual != expected {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(AppError::Internal(format!(
-                "SHA-256 mismatch for {asset_name}"
-            )));
-        }
+    if !sums_resp.status().is_success() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AppError::Internal(format!(
+            "SHA2-256SUMS HTTP {}",
+            sums_resp.status()
+        )));
+    }
+    let sums_text = sums_resp.text().await.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        AppError::Internal(format!("Failed to read SHA2-256SUMS: {e}"))
+    })?;
+    let Some(expected) = parse_sha256_for_asset(&sums_text, asset_name) else {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AppError::Internal(format!(
+            "SHA-256 entry missing for {asset_name}"
+        )));
+    };
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if actual != expected {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(AppError::Internal(format!(
+            "SHA-256 mismatch for {asset_name}"
+        )));
     }
 
     #[cfg(unix)]
@@ -405,6 +498,15 @@ async fn update_ffmpeg(
         .bytes()
         .await
         .map_err(|e| AppError::Internal(format!("ffmpeg download read failed: {e}")))?;
+
+    let expected_sha = resolve_asset_expected_sha256(client, &release, asset).await?;
+    let actual_sha = format!("{:x}", Sha256::digest(&zip_bytes));
+    if actual_sha != expected_sha {
+        return Err(AppError::Internal(format!(
+            "SHA-256 mismatch for {}",
+            asset.name
+        )));
+    }
 
     let zip_tmp = bin_dir.join("ffmpeg.zip.tmp");
     let exe_tmp = bin_dir.join("ffmpeg.exe.tmp");
@@ -606,5 +708,23 @@ abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 *yt-dlp_linux
             "7.1.1"
         );
         assert_eq!(normalize_version_tag("7.1.1"), "7.1.1");
+    }
+
+    #[test]
+    fn parses_standalone_sha256_and_github_digest() {
+        let h = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
+        assert_eq!(parse_standalone_sha256(h).as_deref(), Some(h));
+        assert_eq!(
+            parse_standalone_sha256(&format!("{h}  ffmpeg.zip\n")).as_deref(),
+            Some(h)
+        );
+        assert!(parse_standalone_sha256("invalid").is_none());
+
+        let asset = GitHubAsset {
+            name: "ffmpeg-essentials.zip".to_string(),
+            browser_download_url: "https://example.invalid/ffmpeg.zip".to_string(),
+            digest: Some(format!("sha256:{h}")),
+        };
+        assert_eq!(extract_asset_digest_sha256(&asset).as_deref(), Some(h));
     }
 }
