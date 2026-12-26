@@ -76,8 +76,14 @@ export interface AudioEffects {
   enabled: boolean;
 }
 
-export type YtmAudioQuality = "best_premium" | "high" | "normal";
+export type YtmAudioQuality = "auto" | "best_premium" | "high" | "normal" | "low";
 export type PerformanceMode = "low" | "balanced" | "high";
+
+export interface NetworkStatus {
+  bytesPerSec: number;
+  recommendedQuality: "low" | "normal" | "high" | "best_premium";
+  sampleCount: number;
+}
 
 export interface AppSettings {
   volume: number;
@@ -283,6 +289,7 @@ export interface StreamMeta {
   isPremiumStream: boolean;
   durationMs: number | null;
   loudnessDb?: number | null;
+  resolvedQuality?: string | null;
 }
 
 export interface LyricLine {

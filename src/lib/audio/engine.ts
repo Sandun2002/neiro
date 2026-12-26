@@ -879,6 +879,192 @@ export class AudioEngine {
     return true;
   }
 
+  async switchQualityAtCurrentTime(url: string, trackId: string): Promise<boolean> {
+    const outgoing = this.activeDeck;
+    const incoming = this.standbyDeck;
+    if (outgoing.audio.paused) {
+      return false;
+    }
+
+    const pSeq = ++this.preloadSeq;
+    this.clearCrossfadeCleanup();
+    this.ensureGraph();
+
+    incoming.audio.pause();
+    incoming.ready = false;
+    incoming.trackId = trackId;
+    incoming.url = url;
+    incoming.audio.volume = this.gainNode ? 1 : this.effectiveOutputGain();
+    incoming.audio.muted = this.gainNode ? false : this.targetMuted;
+    if (incoming.gain && this.ctx) {
+      const now = this.ctx.currentTime;
+      incoming.gain.gain.cancelScheduledValues(now);
+      incoming.gain.gain.setValueAtTime(0, now);
+    }
+    this.applyRateToElement(incoming.audio);
+    incoming.audio.src = url;
+    incoming.audio.load();
+
+    const metadataReady = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        incoming.audio.removeEventListener("loadedmetadata", onMeta);
+        incoming.audio.removeEventListener("error", onFail);
+        incoming.audio.removeEventListener("abort", onFail);
+        resolve(ok);
+      };
+      const onMeta = () => finish(true);
+      const onFail = () => finish(false);
+      const timer = setTimeout(() => finish(false), 12_000);
+      if (incoming.audio.readyState >= 1) {
+        finish(true);
+      } else {
+        incoming.audio.addEventListener("loadedmetadata", onMeta, { once: true });
+        incoming.audio.addEventListener("error", onFail, { once: true });
+        incoming.audio.addEventListener("abort", onFail, { once: true });
+      }
+    });
+
+    if (
+      !metadataReady ||
+      pSeq !== this.preloadSeq ||
+      incoming !== this.standbyDeck ||
+      outgoing !== this.activeDeck ||
+      outgoing.audio.paused
+    ) {
+      if (pSeq === this.preloadSeq && incoming === this.standbyDeck) {
+        this.resetDeckElement(incoming);
+      }
+      return false;
+    }
+
+    const seekTarget = Math.max(0, outgoing.audio.currentTime || 0);
+    try {
+      incoming.audio.currentTime = seekTarget;
+    } catch {
+      this.resetDeckElement(incoming);
+      return false;
+    }
+
+    const playable = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        incoming.audio.removeEventListener("canplay", onReady);
+        incoming.audio.removeEventListener("error", onFail);
+        incoming.audio.removeEventListener("abort", onFail);
+        resolve(ok);
+      };
+      const onReady = () => finish(true);
+      const onFail = () => finish(false);
+      const timer = setTimeout(() => finish(false), 12_000);
+      if (incoming.audio.readyState >= 3) {
+        finish(true);
+      } else {
+        incoming.audio.addEventListener("canplay", onReady, { once: true });
+        incoming.audio.addEventListener("error", onFail, { once: true });
+        incoming.audio.addEventListener("abort", onFail, { once: true });
+      }
+    });
+
+    if (
+      !playable ||
+      pSeq !== this.preloadSeq ||
+      incoming !== this.standbyDeck ||
+      outgoing !== this.activeDeck ||
+      outgoing.audio.paused
+    ) {
+      if (pSeq === this.preloadSeq && incoming === this.standbyDeck) {
+        this.resetDeckElement(incoming);
+      }
+      return false;
+    }
+
+    const livePos = outgoing.audio.currentTime || 0;
+    if (Math.abs((incoming.audio.currentTime || 0) - livePos) > 0.25) {
+      try {
+        incoming.audio.currentTime = Math.max(0, livePos + 0.08);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1_500);
+          incoming.audio.addEventListener(
+            "seeked",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      } catch {
+        // Proceed with current position if browser rejects late re-seek.
+      }
+    }
+
+    if (
+      pSeq !== this.preloadSeq ||
+      incoming !== this.standbyDeck ||
+      outgoing !== this.activeDeck ||
+      outgoing.audio.paused
+    ) {
+      if (pSeq === this.preloadSeq && incoming === this.standbyDeck) {
+        this.resetDeckElement(incoming);
+      }
+      return false;
+    }
+
+    if (this.ctx?.state === "suspended") {
+      await this.ctx.resume().catch(() => {});
+    }
+    this.applyRateToElement(incoming.audio);
+
+    try {
+      await incoming.audio.play();
+    } catch {
+      this.resetDeckElement(incoming);
+      return false;
+    }
+
+    const fadeDur = 0.12;
+    if (this.ctx && outgoing.gain && incoming.gain) {
+      const steps = 24;
+      const fadeOut = new Float32Array(steps);
+      const fadeIn = new Float32Array(steps);
+      for (let i = 0; i < steps; i++) {
+        const theta = (i / (steps - 1)) * (Math.PI / 2);
+        fadeOut[i] = Math.cos(theta);
+        fadeIn[i] = Math.sin(theta);
+      }
+      const startAt = this.ctx.currentTime;
+      outgoing.gain.gain.cancelScheduledValues(startAt);
+      incoming.gain.gain.cancelScheduledValues(startAt);
+      outgoing.gain.gain.setValueCurveAtTime(fadeOut, startAt, fadeDur);
+      incoming.gain.gain.setValueCurveAtTime(fadeIn, startAt, fadeDur);
+      this.crossfadeCleanupTimer = setTimeout(() => {
+        this.crossfadeCleanupTimer = null;
+        this.resetDeckElement(outgoing);
+        if (outgoing.gain && this.ctx) {
+          outgoing.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+          outgoing.gain.gain.setValueAtTime(0, this.ctx.currentTime);
+        }
+      }, 200);
+    } else {
+      this.resetDeckElement(outgoing);
+    }
+
+    incoming.ready = true;
+    this.activeDeck = incoming;
+    this.lastWatchdogTime = -1;
+    this.lastBufferedEnd = this.bufferedEnd;
+    this.stallNudgeAttempted = false;
+    this.onStateChange?.(true);
+    return true;
+  }
+
   async loadAndPlay(url: string, startAtSecs = 0): Promise<void> {
     const seq = ++this.loadSeq;
     this.clearPauseTimer();

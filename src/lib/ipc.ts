@@ -16,6 +16,7 @@ import {
   type LocalFolder,
   type LoudnessRecord,
   type LyricsResult,
+  type NetworkStatus,
   type PlaylistDetail,
   type PlaylistPage,
   type PlaylistSummary,
@@ -241,6 +242,12 @@ function browserFallback<T>(cmd: string, args: Record<string, unknown> = {}): T 
       return { totalBytes: 0, trackCount: 0 } as T;
     case "cache_check_available":
       return [] as T;
+    case "player_get_network_status":
+      return {
+        bytesPerSec: 0,
+        recommendedQuality: "high",
+        sampleCount: 0,
+      } as T;
     case "queue_get":
       return null as T;
     case "queue_save":
@@ -317,7 +324,12 @@ export const api = {
   getLibraryPlaylists: () => call<RemotePlaylistSummary[]>("provider_library_playlists"),
   getRadio: (videoId: string) => call<Track[]>("provider_radio", { videoId }),
 
-  resolveStream: (videoId: string) => call<StreamMeta>("player_resolve_stream", { videoId }),
+  resolveStream: (videoId: string, qualityOverride?: string | null) =>
+    call<StreamMeta>("player_resolve_stream", {
+      videoId,
+      qualityOverride: qualityOverride ?? null,
+    }),
+  getNetworkStatus: () => call<NetworkStatus>("player_get_network_status"),
   warmStream: (videoId: string) => call<void>("player_warm_stream", { videoId }),
   getCacheStats: () => call<AudioCacheStats>("cache_get_stats"),
   clearAudioCache: () => call<AudioCacheStats>("cache_clear"),

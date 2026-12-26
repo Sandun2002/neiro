@@ -12,6 +12,18 @@ export type SleepTimerMode = "off" | "end_of_track" | "minutes";
 const TARGET_LUFS = -14.0;
 const RECOVERY_BACKOFF_MS = [600, 1500, 3000, 6000, 10000, 15000];
 const INITIAL_LOAD_BACKOFF_MS = [800, 2000];
+const ABR_TIER_RANK: Record<string, number> = {
+  low: 0,
+  normal: 1,
+  high: 2,
+  best_premium: 3,
+};
+const ABR_TIER_LABEL: Record<string, string> = {
+  low: "Low",
+  normal: "Normal",
+  high: "High",
+  best_premium: "Premium",
+};
 const CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const PERMANENT_ERROR_PATTERNS = [
   "invalid youtube video id",
@@ -76,6 +88,8 @@ class PlayerStore {
   bufferedTime = $state(0);
   connectionState = $state<ConnectionState>("idle");
   lastErrorMessage = $state<string | null>(null);
+  networkBytesPerSec = $state(0);
+  activeAutoQuality = $state<string | null>(null);
   shuffle = $state(false);
   repeat = $state<RepeatMode>("off");
   sleepTimerMode = $state<SleepTimerMode>("off");
@@ -107,6 +121,10 @@ class PlayerStore {
   private warmSecondTimer: ReturnType<typeof setTimeout> | null = null;
   private lastQueueSaveAt = 0;
   private queueRestored = false;
+  private lastAbrCheckAt = 0;
+  private lastQualitySwitchAt = 0;
+  private abrStepUpStreak = 0;
+  private qualitySwitchInProgress = false;
 
   constructor() {
     this.engine.onTimeUpdate = ({ currentTime, duration }) => {
@@ -123,6 +141,7 @@ class PlayerStore {
       this.sampleLoudnessTick();
       this.reportYtmProgressTick();
       this.maybeScheduleSeamlessNext(currentTime);
+      this.maybeAdaptQuality(currentTime);
       if (this.isPlaying && this.queue.length > 0 && Date.now() - this.lastQueueSaveAt >= 10_000) {
         this.saveQueueNow();
       }
@@ -302,6 +321,9 @@ class PlayerStore {
       this.currentTrack = nextTrack;
       this.queueIndex = nextIndex;
       this.activeStream = nextTrack.isLocal ? null : preloadedMeta;
+      this.activeAutoQuality = preloadedMeta?.resolvedQuality ?? null;
+      this.abrStepUpStreak = 0;
+      this.lastAbrCheckAt = 0;
       this.loadedTrackId = nextTrack.id;
       this.loadingTrackId = null;
       this.currentTime = 0;
@@ -702,8 +724,126 @@ class PlayerStore {
     }
   }
 
+  private inferCurrentQualityTier(): string {
+    const explicit = this.activeAutoQuality ?? this.activeStream?.resolvedQuality;
+    if (explicit && explicit in ABR_TIER_RANK) return explicit;
+    if (this.activeStream?.isPremiumStream) return "best_premium";
+    const kbps = this.activeStream?.bitrateKbps;
+    if (kbps && kbps > 0) {
+      if (kbps < 90) return "low";
+      if (kbps < 140) return "normal";
+      if (kbps < 200) return "high";
+      return "best_premium";
+    }
+    return appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium ? "best_premium" : "high";
+  }
+
+  private maybeAdaptQuality(currentTime: number): void {
+    const track = this.currentTrack;
+    if (
+      appStore.settings.ytmAudioQuality !== "auto" ||
+      !track ||
+      track.isLocal ||
+      !track.providerId ||
+      !this.isPlaying ||
+      this.duration <= 12 ||
+      this.duration - currentTime < 10 ||
+      this.handoffInProgress ||
+      this.qualitySwitchInProgress ||
+      this.loadingTrackId !== null ||
+      this.connectionState !== "idle"
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - this.lastAbrCheckAt < 3_000) return;
+    this.lastAbrCheckAt = now;
+
+    const seq = this.playSeq;
+    const trackId = track.id;
+    const videoId = track.providerId;
+    void (async () => {
+      try {
+        const net = await api.getNetworkStatus();
+        if (
+          seq !== this.playSeq ||
+          this.currentTrack?.id !== trackId ||
+          appStore.settings.ytmAudioQuality !== "auto"
+        ) {
+          return;
+        }
+        this.networkBytesPerSec = net.bytesPerSec;
+        if (net.sampleCount === 0 || net.bytesPerSec <= 0) return;
+
+        const runway = Math.max(0, this.bufferedTime - this.currentTime);
+        const recommended = net.recommendedQuality;
+        const currentTier = this.inferCurrentQualityTier();
+        const recRank = ABR_TIER_RANK[recommended] ?? 2;
+        const curRank = ABR_TIER_RANK[currentTier] ?? 2;
+        const cooldownOk = Date.now() - this.lastQualitySwitchAt >= 10_000;
+
+        if (runway < 12 && recRank < curRank) {
+          this.abrStepUpStreak = 0;
+          if (cooldownOk && !this.qualitySwitchInProgress) {
+            await this.switchQualityMidSong(track, videoId, recommended, seq);
+          }
+        } else if (runway > 18 && recRank > curRank) {
+          this.abrStepUpStreak += 1;
+          if (this.abrStepUpStreak >= 2 && cooldownOk && !this.qualitySwitchInProgress) {
+            this.abrStepUpStreak = 0;
+            await this.switchQualityMidSong(track, videoId, recommended, seq);
+          }
+        } else {
+          this.abrStepUpStreak = 0;
+        }
+      } catch {
+        // Best-effort telemetry poll.
+      }
+    })();
+  }
+
+  private async switchQualityMidSong(
+    track: Track,
+    videoId: string,
+    targetTier: string,
+    expectedSeq: number
+  ): Promise<void> {
+    if (this.qualitySwitchInProgress || this.handoffInProgress) return;
+    this.qualitySwitchInProgress = true;
+    try {
+      const meta = await api.resolveStream(videoId, targetTier);
+      if (
+        expectedSeq !== this.playSeq ||
+        this.currentTrack?.id !== track.id ||
+        !this.isPlaying ||
+        appStore.settings.ytmAudioQuality !== "auto"
+      ) {
+        return;
+      }
+      // Re-using standbyDeck for the quality switch replaces any pending next-track preload.
+      this.preloadingTrackId = null;
+      this.preloadedStreamMeta = null;
+      const ok = await this.engine.switchQualityAtCurrentTime(meta.streamUrl, track.id);
+      if (
+        ok &&
+        expectedSeq === this.playSeq &&
+        this.currentTrack?.id === track.id
+      ) {
+        this.activeStream = meta;
+        this.activeAutoQuality = targetTier;
+        this.lastQualitySwitchAt = Date.now();
+        this.bufferedTime = this.engine.bufferedEnd;
+      }
+    } catch {
+      // Never interrupt active playback if a quality switch fails.
+    } finally {
+      this.qualitySwitchInProgress = false;
+    }
+  }
+
   get audioQualityLabel(): string {
     if (this.currentTrack?.isLocal) return "Local Lossless / Source";
+    const q = appStore.settings.ytmAudioQuality;
     if (this.activeStream && this.activeStream.videoId === this.currentTrack?.providerId) {
       if (this.activeStream.codec === "offline") return "Offline · Saved";
       const bitrate = this.activeStream.bitrateKbps ? `${this.activeStream.bitrateKbps}k ` : "";
@@ -712,16 +852,24 @@ class PlayerStore {
         : this.activeStream.codec?.includes("opus")
           ? "Opus"
           : "Audio";
-      return this.activeStream.isPremiumStream
+      const base = this.activeStream.isPremiumStream
         ? `${bitrate}${codec} · Premium`
         : `${bitrate}${codec}`;
+      return q === "auto" ? `Auto · ${base}` : base;
     }
-    const q = appStore.settings.ytmAudioQuality;
     const signedInPremium = appStore.ytmAccount.signedIn && appStore.ytmAccount.isPremium;
+    if (q === "auto") {
+      const tier = this.activeAutoQuality;
+      if (tier && tier in ABR_TIER_LABEL) {
+        return `Auto · ${ABR_TIER_LABEL[tier]}`;
+      }
+      return "Auto · Adaptive";
+    }
     if (q === "best_premium") {
       return signedInPremium ? "256k AAC · YTM Premium" : "Best · Premium Ready";
     }
     if (q === "high") return "160k Opus · High";
+    if (q === "low") return "~64k Opus · Low";
     return "128k · Standard";
   }
 
@@ -860,6 +1008,9 @@ class PlayerStore {
 
     this.currentTrack = track;
     this.activeStream = null;
+    this.activeAutoQuality = null;
+    this.abrStepUpStreak = 0;
+    this.lastAbrCheckAt = 0;
     this.currentTime = startAtSecs > 0 ? startAtSecs : 0;
     this.duration = (track.durationMs ?? 0) / 1000;
     this.currentTrackLufs = null;
@@ -942,6 +1093,7 @@ class PlayerStore {
           const meta = await api.resolveStream(track.providerId);
           if (seq !== this.playSeq || this.currentTrack?.id !== track.id) return;
           this.activeStream = meta;
+          this.activeAutoQuality = meta.resolvedQuality ?? null;
           this.applyStreamLoudness(track.id, meta);
           if (meta.durationMs && this.duration <= 0) {
             this.duration = meta.durationMs / 1000;

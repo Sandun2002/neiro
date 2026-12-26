@@ -40,6 +40,98 @@ const MAX_SEEK_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const SHORT_SEEK_WAIT_WINDOW_BYTES: u64 = 384 * 1024;
 const SHORT_SEEK_WAIT_DEADLINE_MS: u64 = 4_000;
 const MEDIA_CACHE_CONTROL: &str = "private, max-age=3600";
+const ABR_STALE_MS: i64 = 10 * 60 * 1000;
+const ABR_MIN_SAMPLE_BYTES: u64 = 16 * 1024;
+const ABR_EWMA_ALPHA: f64 = 0.3;
+
+#[derive(Default)]
+struct BandwidthState {
+    ewma_bps: f64,
+    sample_count: u32,
+    last_updated_ms: i64,
+}
+
+static BANDWIDTH_ESTIMATOR: std::sync::OnceLock<std::sync::Mutex<BandwidthState>> =
+    std::sync::OnceLock::new();
+
+fn bandwidth_state() -> &'static std::sync::Mutex<BandwidthState> {
+    BANDWIDTH_ESTIMATOR.get_or_init(|| std::sync::Mutex::new(BandwidthState::default()))
+}
+
+pub(crate) fn normalize_quality_tier(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("low"),
+        "normal" => Some("normal"),
+        "high" => Some("high"),
+        "best_premium" | "premium" => Some("best_premium"),
+        _ => None,
+    }
+}
+
+pub fn record_bandwidth_sample(bytes: u64, elapsed_ms: u64) {
+    if bytes < ABR_MIN_SAMPLE_BYTES || elapsed_ms == 0 {
+        return;
+    }
+    let rate = ((bytes as f64) / (elapsed_ms as f64 / 1000.0)).clamp(1_000.0, 50_000_000.0);
+    let now = Utc::now().timestamp_millis();
+    if let Ok(mut st) = bandwidth_state().lock() {
+        let stale = st.sample_count == 0 || now.saturating_sub(st.last_updated_ms) > ABR_STALE_MS;
+        st.ewma_bps = if stale {
+            rate
+        } else {
+            ABR_EWMA_ALPHA * rate + (1.0 - ABR_EWMA_ALPHA) * st.ewma_bps
+        };
+        st.sample_count = st.sample_count.saturating_add(1);
+        st.last_updated_ms = now;
+    }
+}
+
+pub fn bandwidth_status(allow_premium: bool) -> (f64, &'static str, u32) {
+    let now = Utc::now().timestamp_millis();
+    let (bps, count, stale) = match bandwidth_state().lock() {
+        Ok(st) => (
+            st.ewma_bps,
+            st.sample_count,
+            st.sample_count == 0 || now.saturating_sub(st.last_updated_ms) > ABR_STALE_MS,
+        ),
+        Err(_) => (0.0, 0, true),
+    };
+    let quality = select_abr_quality_for_bps(if stale { None } else { Some(bps) }, allow_premium);
+    (if stale { 0.0 } else { bps }, quality, count)
+}
+
+pub fn select_abr_quality_for_bps(ewma_bps: Option<f64>, allow_premium: bool) -> &'static str {
+    let Some(bps) = ewma_bps else {
+        return if allow_premium {
+            "best_premium"
+        } else {
+            "high"
+        };
+    };
+    if bps < 22_000.0 {
+        "low"
+    } else if bps < 48_000.0 {
+        "normal"
+    } else if bps < 90_000.0 {
+        "high"
+    } else if allow_premium {
+        "best_premium"
+    } else {
+        "high"
+    }
+}
+
+pub fn recommended_abr_quality(allow_premium: bool) -> &'static str {
+    bandwidth_status(allow_premium).1
+}
+
+pub fn auto_disk_cache_tiers(allow_premium: bool) -> &'static [&'static str] {
+    if allow_premium {
+        &["best_premium", "high", "normal", "low"]
+    } else {
+        &["high", "normal", "low"]
+    }
+}
 
 pub struct SeekCacheEntry {
     pub content_type: String,
@@ -496,12 +588,18 @@ async fn dispatch_media_request_inner(
         let low_bw = parsed_url
             .as_ref()
             .is_some_and(|p| p.query_pairs().any(|(k, v)| k == "low_bw" && v == "1"));
+        let explicit_q = parsed_url.as_ref().and_then(|p| {
+            p.query_pairs()
+                .find(|(k, _)| k == "q")
+                .and_then(|(_, v)| normalize_quality_tier(&v))
+        });
+        let quality_override = if low_bw { Some("low") } else { explicit_q };
         return serve_remote_stream(
             app,
             &id,
             range_header.as_deref(),
             cors_origin,
-            low_bw,
+            quality_override,
             prefer_fresh,
         )
         .await;
@@ -573,7 +671,7 @@ async fn serve_remote_stream(
     video_id: &str,
     range_header: Option<&str>,
     cors_origin: &'static str,
-    low_bw: bool,
+    quality_override: Option<&str>,
     prefer_fresh: bool,
 ) -> Response<Vec<u8>> {
     let Some(db) = app.try_state::<Database>() else {
@@ -594,13 +692,10 @@ async fn serve_remote_stream(
         }
     };
     let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = expects_premium_stream(&settings, &account);
-    let effective_quality = if low_bw {
-        "low"
-    } else {
-        settings.ytm_audio_quality.as_str()
-    };
-    let effective_premium = if low_bw { false } else { expect_premium };
+    let allow_premium =
+        settings.ytm_stream_with_account && account.signed_in && account.is_premium;
+    let is_auto_mode = settings.ytm_audio_quality == "auto";
+    let temp_low_stepdown = quality_override == Some("low") && settings.ytm_audio_quality != "low";
 
     // Pin active track so pre-warming never evicts the currently playing buffer.
     if let Some(buffer_cache) = app.try_state::<AudioBufferCache>() {
@@ -609,20 +704,50 @@ async fn serve_remote_stream(
 
     // 0. Instant Spotify-style bounded disk cache hit (0 network, < 1ms)
     if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
-        if let Some((audio_path, meta)) = disk_cache
-            .lookup(video_id, effective_quality, effective_premium)
-            .await
-        {
-            return serve_file_with_range_inner(
-                &audio_path,
-                Some(&meta.mime),
-                Some(video_id),
-                range_header,
-                cors_origin,
-            )
-            .await;
+        if is_auto_mode && quality_override.is_none() {
+            for &tier in auto_disk_cache_tiers(allow_premium) {
+                let tier_premium = tier == "best_premium" && allow_premium;
+                if let Some((audio_path, meta)) =
+                    disk_cache.lookup(video_id, tier, tier_premium).await
+                {
+                    return serve_file_with_range_inner(
+                        &audio_path,
+                        Some(&meta.mime),
+                        Some(video_id),
+                        range_header,
+                        cors_origin,
+                    )
+                    .await;
+                }
+            }
+        } else {
+            let lookup_quality = quality_override.unwrap_or(settings.ytm_audio_quality.as_str());
+            let lookup_premium = lookup_quality == "best_premium" && allow_premium;
+            if let Some((audio_path, meta)) = disk_cache
+                .lookup(video_id, lookup_quality, lookup_premium)
+                .await
+            {
+                return serve_file_with_range_inner(
+                    &audio_path,
+                    Some(&meta.mime),
+                    Some(video_id),
+                    range_header,
+                    cors_origin,
+                )
+                .await;
+            }
         }
     }
+
+    let effective_quality: &'static str = if let Some(q) = quality_override {
+        normalize_quality_tier(q).unwrap_or("high")
+    } else if is_auto_mode {
+        recommended_abr_quality(allow_premium)
+    } else {
+        normalize_quality_tier(&settings.ytm_audio_quality).unwrap_or("best_premium")
+    };
+    let effective_premium = effective_quality == "best_premium" && allow_premium;
+    let commit_to_disk = !temp_low_stepdown;
 
     let Some(ytm) = app.try_state::<YtMusicService>() else {
         return json_error_with_origin(
@@ -679,7 +804,8 @@ async fn serve_remote_stream(
                             buffer_key.clone(),
                             Arc::clone(&buf),
                             None,
-                            low_bw,
+                            effective_quality,
+                            commit_to_disk,
                         );
                     }
                     return slice_resp;
@@ -733,7 +859,8 @@ async fn serve_remote_stream(
                                 buffer_key.clone(),
                                 Arc::clone(&buf),
                                 None,
-                                low_bw,
+                                effective_quality,
+                                commit_to_disk,
                             );
                         }
                         return Response::builder()
@@ -768,7 +895,8 @@ async fn serve_remote_stream(
                 buffer_key.clone(),
                 Arc::clone(&buf),
                 None,
-                low_bw,
+                effective_quality,
+                commit_to_disk,
             );
         }
 
@@ -810,7 +938,7 @@ async fn serve_remote_stream(
     };
 
     let mut info = match ytm
-        .resolve_stream_with_quality(video_id, &settings, &db, low_bw.then_some("low"))
+        .resolve_stream_with_quality(video_id, &settings, &db, Some(effective_quality))
         .await
     {
         Ok(s) => s,
@@ -819,7 +947,7 @@ async fn serve_remote_stream(
         }
     };
 
-    // 2. Cold start at byte 0: coalesce concurrent requests, fetch initial 256 KiB chunk, cache, and spawn bg pre-buffer.
+    // 2. Cold start at byte 0: coalesce concurrent requests, fetch initial chunk, cache, and spawn bg pre-buffer.
     if req_start == 0 {
         let buf = buffer_cache.get_or_create(&buffer_key, &info.mime).await;
         let _init = buf.init_lock.lock().await;
@@ -839,6 +967,7 @@ async fn serve_remote_stream(
             .map(|e| e.min(INITIAL_CHUNK_BYTES.saturating_sub(1)))
             .unwrap_or(INITIAL_CHUNK_BYTES - 1);
         let range_str = format!("bytes=0-{initial_end}");
+        let t0 = tokio::time::Instant::now();
 
         let chunk = match fetch_range_bytes_resilient(
             &ytm,
@@ -850,11 +979,14 @@ async fn serve_remote_stream(
             4,
             None,
             prefer_fresh,
-            low_bw.then_some("low"),
+            Some(effective_quality),
         )
         .await
         {
-            Ok(c) => c,
+            Ok(c) => {
+                record_bandwidth_sample(c.bytes.len() as u64, t0.elapsed().as_millis() as u64);
+                c
+            }
             Err(e) => {
                 return json_error_with_origin(StatusCode::BAD_GATEWAY, e, cors_origin)
             }
@@ -902,11 +1034,12 @@ async fn serve_remote_stream(
             } else {
                 false
             };
-            let disk_commit = if !low_bw && state.complete && settings.audio_cache_max_mb > 0 {
-                Some((state.data.clone(), state.mime.clone()))
-            } else {
-                None
-            };
+            let disk_commit =
+                if commit_to_disk && state.complete && settings.audio_cache_max_mb > 0 {
+                    Some((state.data.clone(), state.mime.clone()))
+                } else {
+                    None
+                };
             drop(state);
             buf.notify.notify_waiters();
             if should_spawn_bg {
@@ -916,7 +1049,8 @@ async fn serve_remote_stream(
                     buffer_key.clone(),
                     Arc::clone(&buf),
                     Some(info.clone()),
-                    low_bw,
+                    effective_quality,
+                    commit_to_disk,
                 );
             }
             if let Some((full_bytes, mime)) = disk_commit {
@@ -925,8 +1059,8 @@ async fn serve_remote_stream(
                     info.clone(),
                     mime,
                     full_bytes,
-                    settings.ytm_audio_quality.clone(),
-                    expect_premium,
+                    effective_quality.to_string(),
+                    effective_premium,
                     settings.audio_cache_max_mb,
                 );
             }
@@ -961,6 +1095,7 @@ async fn serve_remote_stream(
     let Some(upstream_range) = compute_upstream_range(range_header) else {
         return range_not_satisfiable_response(None, cors_origin);
     };
+    let t0 = tokio::time::Instant::now();
     let chunk = match fetch_range_bytes_resilient(
         &ytm,
         &db,
@@ -971,11 +1106,14 @@ async fn serve_remote_stream(
         4,
         None,
         prefer_fresh,
-        low_bw.then_some("low"),
+        Some(effective_quality),
     )
     .await
     {
-        Ok(c) => c,
+        Ok(c) => {
+            record_bandwidth_sample(c.bytes.len() as u64, t0.elapsed().as_millis() as u64);
+            c
+        }
         Err(e) => return json_error_with_origin(StatusCode::BAD_GATEWAY, e, cors_origin),
     };
 
@@ -1097,11 +1235,20 @@ fn spawn_background_fill(
     buffer_key: String,
     buf: Arc<TrackBuffer>,
     initial_info: Option<StreamInfo>,
-    low_bw: bool,
+    quality_tier: &'static str,
+    commit_to_disk: bool,
 ) {
     tauri::async_runtime::spawn(async move {
-        let result =
-            fill_remaining_buffer(&app, &video_id, &buffer_key, &buf, initial_info, low_bw).await;
+        let result = fill_remaining_buffer(
+            &app,
+            &video_id,
+            &buffer_key,
+            &buf,
+            initial_info,
+            quality_tier,
+            commit_to_disk,
+        )
+        .await;
         {
             let mut state = buf.inner.write().await;
             state.downloading = false;
@@ -1118,6 +1265,7 @@ async fn finalize_completed_buffer(
     buf: &TrackBuffer,
     info: &StreamInfo,
     settings: &AppSettings,
+    quality_tier: &'static str,
     expect_premium: bool,
     commit_to_disk: bool,
 ) {
@@ -1141,7 +1289,7 @@ async fn finalize_completed_buffer(
             info.clone(),
             mime,
             full_bytes,
-            settings.ytm_audio_quality.clone(),
+            quality_tier.to_string(),
             expect_premium,
             settings.audio_cache_max_mb,
         );
@@ -1154,7 +1302,8 @@ async fn fill_remaining_buffer(
     buffer_key: &str,
     buf: &Arc<TrackBuffer>,
     initial_info: Option<StreamInfo>,
-    low_bw: bool,
+    quality_tier: &'static str,
+    commit_to_disk: bool,
 ) -> Result<(), String> {
     let db = app
         .try_state::<Database>()
@@ -1164,9 +1313,10 @@ async fn fill_remaining_buffer(
         .ok_or_else(|| "ytmusic unavailable".to_string())?;
     let settings = db.get_settings().map_err(|e| e.to_string())?;
     let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = expects_premium_stream(&settings, &account);
-    let commit_to_disk = !low_bw;
-    let quality_override = low_bw.then_some("low");
+    let allow_premium =
+        settings.ytm_stream_with_account && account.signed_in && account.is_premium;
+    let expect_premium = quality_tier == "best_premium" && allow_premium;
+    let quality_override = Some(quality_tier);
     let mut info = match initial_info {
         Some(i) => i,
         None => ytm
@@ -1212,7 +1362,16 @@ async fn fill_remaining_buffer(
 
         if let Some(total) = total_opt {
             if offset >= total {
-                finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
+                finalize_completed_buffer(
+                    app,
+                    buf,
+                    &info,
+                    &settings,
+                    quality_tier,
+                    expect_premium,
+                    commit_to_disk,
+                )
+                .await;
                 return Ok(());
             }
         }
@@ -1242,12 +1401,10 @@ async fn fill_remaining_buffer(
         .await
         {
             Ok(c) => {
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
                 consecutive_failures = 0;
-                bg_chunk_bytes = next_adaptive_chunk_bytes(
-                    bg_chunk_bytes,
-                    t0.elapsed().as_millis() as u64,
-                    true,
-                );
+                record_bandwidth_sample(c.bytes.len() as u64, elapsed_ms);
+                bg_chunk_bytes = next_adaptive_chunk_bytes(bg_chunk_bytes, elapsed_ms, true);
                 c
             }
             Err(e) => {
@@ -1295,7 +1452,16 @@ async fn fill_remaining_buffer(
         };
 
         if chunk.status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-            finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
+            finalize_completed_buffer(
+                app,
+                buf,
+                &info,
+                &settings,
+                quality_tier,
+                expect_premium,
+                commit_to_disk,
+            )
+            .await;
             return Ok(());
         }
         if let (Some(existing), Some(new_total)) = (total_opt, chunk.total_size) {
@@ -1312,7 +1478,16 @@ async fn fill_remaining_buffer(
         let bytes = chunk.bytes;
 
         if bytes.is_empty() {
-            finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
+            finalize_completed_buffer(
+                app,
+                buf,
+                &info,
+                &settings,
+                quality_tier,
+                expect_premium,
+                commit_to_disk,
+            )
+            .await;
             return Ok(());
         }
 
@@ -1341,7 +1516,16 @@ async fn fill_remaining_buffer(
             state.complete
         };
         if is_now_complete {
-            finalize_completed_buffer(app, buf, &info, &settings, expect_premium, commit_to_disk).await;
+            finalize_completed_buffer(
+                app,
+                buf,
+                &info,
+                &settings,
+                quality_tier,
+                expect_premium,
+                commit_to_disk,
+            )
+            .await;
             return Ok(());
         }
         buf.notify.notify_waiters();
@@ -1870,30 +2054,48 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
         return;
     };
     let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = expects_premium_stream(&settings, &account);
+    let allow_premium =
+        settings.ytm_stream_with_account && account.signed_in && account.is_premium;
+    let is_auto_mode = settings.ytm_audio_quality == "auto";
     if let Some(disk_cache) = app.try_state::<DiskAudioCache>() {
-        if disk_cache
-            .lookup(video_id, &settings.ytm_audio_quality, expect_premium)
-            .await
-            .is_some()
-        {
-            return;
+        if is_auto_mode {
+            for &tier in auto_disk_cache_tiers(allow_premium) {
+                let tier_premium = tier == "best_premium" && allow_premium;
+                if disk_cache.lookup(video_id, tier, tier_premium).await.is_some() {
+                    return;
+                }
+            }
+        } else {
+            let expect_premium = expects_premium_stream(&settings, &account);
+            if disk_cache
+                .lookup(video_id, &settings.ytm_audio_quality, expect_premium)
+                .await
+                .is_some()
+            {
+                return;
+            }
         }
     }
+    let warm_quality: &'static str = normalize_quality_tier(&settings.ytm_audio_quality)
+        .unwrap_or_else(|| recommended_abr_quality(allow_premium));
+    let expect_premium = warm_quality == "best_premium" && allow_premium;
     let Some(ytm) = app.try_state::<YtMusicService>() else {
         return;
     };
     let Some(buffer_cache) = app.try_state::<AudioBufferCache>() else {
         return;
     };
-    let buffer_key = format!("{video_id}:{}:{expect_premium}", settings.ytm_audio_quality);
+    let buffer_key = format!("{video_id}:{warm_quality}:{expect_premium}");
     if let Some(existing) = buffer_cache.get(&buffer_key).await {
         let st = existing.inner.read().await;
         if !st.data.is_empty() || st.downloading {
             return;
         }
     }
-    let Ok(mut info) = ytm.resolve_stream(video_id, &settings, &db).await else {
+    let Ok(mut info) = ytm
+        .resolve_stream_with_quality(video_id, &settings, &db, Some(warm_quality))
+        .await
+    else {
         return;
     };
     let buf = buffer_cache.get_or_create(&buffer_key, &info.mime).await;
@@ -1905,6 +2107,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
         }
     }
     let range_str = format!("bytes=0-{}", INITIAL_CHUNK_BYTES - 1);
+    let t0 = tokio::time::Instant::now();
     let Ok(chunk) = fetch_range_bytes_resilient(
         &ytm,
         &db,
@@ -1915,12 +2118,13 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
         2,
         None,
         false,
-        None,
+        Some(warm_quality),
     )
     .await
     else {
         return;
     };
+    record_bandwidth_sample(chunk.bytes.len() as u64, t0.elapsed().as_millis() as u64);
     let status = chunk.status;
     if !status.is_success() {
         return;
@@ -1962,7 +2166,8 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             buffer_key,
             Arc::clone(&buf),
             Some(info.clone()),
-            false,
+            warm_quality,
+            true,
         );
     } else if is_complete && settings.audio_cache_max_mb > 0 {
         commit_buffer_to_disk(
@@ -1970,7 +2175,7 @@ pub async fn warm_first_chunk(app: &AppHandle, video_id: &str) {
             info.clone(),
             content_type,
             bytes,
-            settings.ytm_audio_quality.clone(),
+            warm_quality.to_string(),
             expect_premium,
             settings.audio_cache_max_mb,
         );
@@ -2572,5 +2777,35 @@ mod tests {
         assert_eq!(state.seek_cache.len(), MAX_SEEK_CACHE_CHUNKS);
         assert!(!state.seek_cache.contains_key(&0));
         assert!(state.seek_cache.contains_key(&(5 * 1024)));
+    }
+
+    #[test]
+    fn test_abr_quality_selection_and_normalization() {
+        assert_eq!(normalize_quality_tier("low"), Some("low"));
+        assert_eq!(normalize_quality_tier("NORMAL"), Some("normal"));
+        assert_eq!(normalize_quality_tier("high"), Some("high"));
+        assert_eq!(normalize_quality_tier("best_premium"), Some("best_premium"));
+        assert_eq!(normalize_quality_tier("premium"), Some("best_premium"));
+        assert_eq!(normalize_quality_tier("auto"), None);
+
+        assert_eq!(select_abr_quality_for_bps(None, true), "best_premium");
+        assert_eq!(select_abr_quality_for_bps(None, false), "high");
+        assert_eq!(select_abr_quality_for_bps(Some(10_000.0), true), "low");
+        assert_eq!(select_abr_quality_for_bps(Some(21_999.0), false), "low");
+        assert_eq!(select_abr_quality_for_bps(Some(22_000.0), true), "normal");
+        assert_eq!(select_abr_quality_for_bps(Some(47_999.0), false), "normal");
+        assert_eq!(select_abr_quality_for_bps(Some(48_000.0), true), "high");
+        assert_eq!(select_abr_quality_for_bps(Some(89_999.0), true), "high");
+        assert_eq!(
+            select_abr_quality_for_bps(Some(90_000.0), true),
+            "best_premium"
+        );
+        assert_eq!(select_abr_quality_for_bps(Some(250_000.0), false), "high");
+
+        assert_eq!(
+            auto_disk_cache_tiers(true),
+            &["best_premium", "high", "normal", "low"]
+        );
+        assert_eq!(auto_disk_cache_tiers(false), &["high", "normal", "low"]);
     }
 }

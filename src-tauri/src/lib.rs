@@ -239,6 +239,7 @@ pub fn run() {
             commands::provider_library_playlists,
             commands::provider_radio,
             commands::player_resolve_stream,
+            commands::player_get_network_status,
             commands::player_warm_stream,
             commands::cache_get_stats,
             commands::cache_clear,

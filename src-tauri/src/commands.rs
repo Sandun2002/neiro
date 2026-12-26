@@ -12,7 +12,7 @@ use crate::media_protocol::AudioBufferCache;
 use crate::models::{
     AlbumDetail, AppInfo, AppSettings, ArtistDetail, AudioCacheStats, DownloadItem, HistoryEntry,
     HomeFeed, HomeShelf, LibrarySearchResult, LocalFolder, LoudnessRecord, LyricsResult,
-    PlaylistDetail, PlaylistPage, PlaylistSummary, PresencePayload, QueueSnapshot,
+    NetworkStatus, PlaylistDetail, PlaylistPage, PlaylistSummary, PresencePayload, QueueSnapshot,
     RemotePlaylistDetail, RemotePlaylistSummary, ScanSummary, SearchResults, StreamMeta,
     ToolDiagnostics, ToolsUpdateResult, Track, WindowRuntimeState, YtmAccountStatus,
 };
@@ -356,6 +356,7 @@ pub async fn player_resolve_stream(
     disk_cache: State<'_, DiskAudioCache>,
     buffer_cache: State<'_, crate::media_protocol::AudioBufferCache>,
     video_id: String,
+    quality_override: Option<String>,
 ) -> AppResult<StreamMeta> {
     if let Ok(Some(local_path)) = db.resolve_media_path(&video_id) {
         if local_path.exists() {
@@ -369,6 +370,7 @@ pub async fn player_resolve_stream(
                 is_premium_stream: false,
                 duration_ms: None,
                 loudness_db: None,
+                resolved_quality: None,
             });
         }
     }
@@ -377,29 +379,84 @@ pub async fn player_resolve_stream(
 
     let settings = db.get_settings()?;
     let account = db.get_ytm_account_status().unwrap_or_default();
-    let expect_premium = crate::audio_cache::expects_premium_stream(&settings, &account);
+    let allow_premium =
+        settings.ytm_stream_with_account && account.signed_in && account.is_premium;
+    let is_auto = settings.ytm_audio_quality == "auto";
+    let explicit_tier = quality_override
+        .as_deref()
+        .and_then(crate::media_protocol::normalize_quality_tier);
 
-    if let Some((_, cached)) = disk_cache
-        .lookup(&video_id, &settings.ytm_audio_quality, expect_premium)
-        .await
-    {
-        return Ok(StreamMeta {
-            video_id: cached.video_id.clone(),
-            stream_url: crate::media_protocol::media_url("stream", &cached.video_id),
-            mime: cached.mime,
-            bitrate_kbps: cached.bitrate_kbps,
-            codec: cached.codec,
-            format_id: cached.format_id,
-            is_premium_stream: cached.is_premium_stream,
-            duration_ms: cached.duration_ms,
-            loudness_db: cached.loudness_db,
-        });
+    // Check disk cache: in auto mode without an explicit override, accept best cached tier first.
+    if is_auto && explicit_tier.is_none() {
+        for &tier in crate::media_protocol::auto_disk_cache_tiers(allow_premium) {
+            let tier_premium = tier == "best_premium" && allow_premium;
+            if let Some((_, cached)) = disk_cache.lookup(&video_id, tier, tier_premium).await {
+                let base_url = crate::media_protocol::media_url("stream", &cached.video_id);
+                return Ok(StreamMeta {
+                    video_id: cached.video_id,
+                    stream_url: format!("{base_url}?q={tier}"),
+                    mime: cached.mime,
+                    bitrate_kbps: cached.bitrate_kbps,
+                    codec: cached.codec,
+                    format_id: cached.format_id,
+                    is_premium_stream: cached.is_premium_stream,
+                    duration_ms: cached.duration_ms,
+                    loudness_db: cached.loudness_db,
+                    resolved_quality: Some(tier.to_string()),
+                });
+            }
+        }
+    } else {
+        let lookup_tier = explicit_tier
+            .or_else(|| crate::media_protocol::normalize_quality_tier(&settings.ytm_audio_quality))
+            .unwrap_or("best_premium");
+        let lookup_premium = lookup_tier == "best_premium" && allow_premium;
+        if let Some((_, cached)) = disk_cache
+            .lookup(&video_id, lookup_tier, lookup_premium)
+            .await
+        {
+            let base_url = crate::media_protocol::media_url("stream", &cached.video_id);
+            let stream_url = if explicit_tier.is_some() {
+                format!("{base_url}?q={lookup_tier}")
+            } else {
+                base_url
+            };
+            return Ok(StreamMeta {
+                video_id: cached.video_id,
+                stream_url,
+                mime: cached.mime,
+                bitrate_kbps: cached.bitrate_kbps,
+                codec: cached.codec,
+                format_id: cached.format_id,
+                is_premium_stream: cached.is_premium_stream,
+                duration_ms: cached.duration_ms,
+                loudness_db: cached.loudness_db,
+                resolved_quality: Some(lookup_tier.to_string()),
+            });
+        }
     }
 
-    let info = ytm.resolve_stream(&video_id, &settings, &db).await?;
+    let effective_tier = explicit_tier.unwrap_or_else(|| {
+        if is_auto {
+            crate::media_protocol::recommended_abr_quality(allow_premium)
+        } else {
+            crate::media_protocol::normalize_quality_tier(&settings.ytm_audio_quality)
+                .unwrap_or("best_premium")
+        }
+    });
+
+    let info = ytm
+        .resolve_stream_with_quality(&video_id, &settings, &db, Some(effective_tier))
+        .await?;
+    let base_url = crate::media_protocol::media_url("stream", &info.video_id);
+    let stream_url = if is_auto || explicit_tier.is_some() {
+        format!("{base_url}?q={effective_tier}")
+    } else {
+        base_url
+    };
     Ok(StreamMeta {
-        video_id: info.video_id.clone(),
-        stream_url: crate::media_protocol::media_url("stream", &info.video_id),
+        video_id: info.video_id,
+        stream_url,
         mime: info.mime,
         bitrate_kbps: info.bitrate_kbps,
         codec: info.codec,
@@ -407,7 +464,23 @@ pub async fn player_resolve_stream(
         is_premium_stream: info.is_premium_stream,
         duration_ms: info.duration_ms,
         loudness_db: info.loudness_db,
+        resolved_quality: Some(effective_tier.to_string()),
     })
+}
+
+#[tauri::command]
+pub fn player_get_network_status(db: State<'_, Database>) -> NetworkStatus {
+    let settings = db.get_settings().unwrap_or_default();
+    let account = db.get_ytm_account_status().unwrap_or_default();
+    let allow_premium =
+        settings.ytm_stream_with_account && account.signed_in && account.is_premium;
+    let (bytes_per_sec, recommended_quality, sample_count) =
+        crate::media_protocol::bandwidth_status(allow_premium);
+    NetworkStatus {
+        bytes_per_sec,
+        recommended_quality: recommended_quality.to_string(),
+        sample_count,
+    }
 }
 
 #[tauri::command]
@@ -451,7 +524,21 @@ pub async fn cache_check_available(
             available.push(id);
             continue;
         }
-        if disk_cache
+        if settings.ytm_audio_quality == "auto" {
+            let allow_premium =
+                settings.ytm_stream_with_account && account.signed_in && account.is_premium;
+            let mut found = false;
+            for &tier in crate::media_protocol::auto_disk_cache_tiers(allow_premium) {
+                let tier_premium = tier == "best_premium" && allow_premium;
+                if disk_cache.lookup(&id, tier, tier_premium).await.is_some() {
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                available.push(id);
+            }
+        } else if disk_cache
             .lookup(&id, &settings.ytm_audio_quality, expect_premium)
             .await
             .is_some()

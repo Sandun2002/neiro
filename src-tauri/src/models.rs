@@ -432,6 +432,15 @@ pub struct StreamMeta {
     pub is_premium_stream: bool,
     pub duration_ms: Option<i64>,
     pub loudness_db: Option<f64>,
+    pub resolved_quality: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkStatus {
+    pub bytes_per_sec: f64,
+    pub recommended_quality: String,
+    pub sample_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -560,23 +560,88 @@
           </div>
 
           <div class="py-4 space-y-2.5">
-            <div class="text-xs font-medium text-[var(--fg-0)]">Preferred Streaming Quality</div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-xs font-medium text-[var(--fg-0)]">Preferred Streaming Quality</div>
+              {#if s.ytmAudioQuality === "auto"}
+                <span class="text-[10.5px] font-mono-num text-[var(--fg-2)]">
+                  {#if playerStore.networkBytesPerSec > 0}
+                    Measured ~{Math.round(playerStore.networkBytesPerSec / 1024)} KB/s
+                    {#if playerStore.activeAutoQuality}
+                      · Active: {playerStore.activeAutoQuality === "best_premium"
+                        ? "Premium"
+                        : playerStore.activeAutoQuality.charAt(0).toUpperCase() +
+                          playerStore.activeAutoQuality.slice(1)}
+                    {/if}
+                  {:else}
+                    Adaptive · Low to {ytm.signedIn && ytm.isPremium ? "Premium" : "High"}
+                  {/if}
+                </span>
+              {/if}
+            </div>
+
+            <button
+              type="button"
+              onclick={() => void appStore.updateSettings({ ytmAudioQuality: "auto" })}
+              class="w-full p-3.5 rounded-xl text-left transition active:scale-[0.99] flex items-start justify-between gap-3 {s.ytmAudioQuality ===
+              'auto'
+                ? 'bg-white/[0.1] ring-1 ring-[var(--accent)]'
+                : 'bg-white/[0.03] hover:bg-white/[0.06]'}"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <Icon name="sparkles" size={14} class="text-[var(--accent)] shrink-0" />
+                  <span class="text-xs font-semibold text-[var(--fg-0)]">Auto</span>
+                  <span
+                    class="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium tracking-wide uppercase bg-[var(--accent)]/15 text-[var(--accent)] ring-1 ring-[var(--accent)]/30"
+                  >
+                    Recommended
+                  </span>
+                </div>
+                <div class="text-[11px] text-[var(--fg-2)] mt-1">
+                  Adapts seamlessly mid-song from Low to Premium based on network speed — prevents
+                  buffering
+                </div>
+              </div>
+              {#if s.ytmAudioQuality === "auto"}
+                <span
+                  class="w-5 h-5 rounded-full bg-[var(--accent)]/20 text-[var(--accent)] flex items-center justify-center shrink-0 mt-0.5"
+                >
+                  <Icon name="check" size={12} />
+                </span>
+              {/if}
+            </button>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {#each [
-                ["best_premium", "Best · YTM Premium", "256kbps AAC / high-bitrate Opus"],
-                ["high", "High", "160kbps Opus"],
-                ["normal", "Normal", "128kbps AAC / Opus"],
+                ["low", "Low", "~64 kbps · Data saver"],
+                ["normal", "Normal", "128 kbps · Standard"],
+                ["high", "High", "160 kbps · Opus"],
+                ["best_premium", "Premium", "256 kbps · AAC"],
               ] as const as [id, title, desc]}
                 <button
                   type="button"
                   onclick={() =>
                     void appStore.updateSettings({ ytmAudioQuality: id as YtmAudioQuality })}
-                  class="p-3 rounded-xl text-left transition active:scale-[0.98] {s.ytmAudioQuality === id
-                    ? 'bg-white/[0.09] ring-1 ring-white/25'
+                  class="p-3 rounded-xl text-left transition active:scale-[0.98] flex flex-col justify-between gap-1 {s.ytmAudioQuality ===
+                  id
+                    ? 'bg-white/[0.1] ring-1 ring-[var(--accent)]'
                     : 'bg-white/[0.03] hover:bg-white/[0.06]'}"
                 >
-                  <div class="text-xs font-medium text-[var(--fg-0)]">{title}</div>
-                  <div class="text-[11px] text-[var(--fg-2)] mt-0.5">{desc}</div>
+                  <div class="flex items-center justify-between gap-1.5">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="text-xs font-medium text-[var(--fg-0)] truncate">{title}</span>
+                      {#if id === "best_premium" && ytm.signedIn && ytm.isPremium}
+                        <span
+                          class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                          title="YouTube Music Premium active"
+                        ></span>
+                      {/if}
+                    </div>
+                    {#if s.ytmAudioQuality === id}
+                      <Icon name="check" size={12} class="text-[var(--accent)] shrink-0" />
+                    {/if}
+                  </div>
+                  <div class="text-[11px] text-[var(--fg-2)] leading-tight">{desc}</div>
                 </button>
               {/each}
             </div>
